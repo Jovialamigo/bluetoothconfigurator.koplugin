@@ -47,31 +47,6 @@ On the **8BitDo Micro** in D mode, the PlayStation/Xbox layout uses **B** (botto
 Tested on a **BOOX Go 7** with an **8BitDo Micro** and KOReader v2026.07.1. Use [input diagnostics](#controller-input-diagnostics) to check which signals another device sends.
 
 <details>
-<summary>Changes in this fork</summary>
-
-### Changes in the fork
-
-- Version 2.4.6 makes L1 and R1 switch tabs in the upper menu, just like in the bottom formatting panel. In lists and cover grids they still change pages.
-- Version 2.4.5 separates chapter focus from chapter jumps, restores Back in Collections and supports file and folder pickers. Use the **Dialogs** bindings to select controls in book details, statistics, the calendar, book status, skimming, the book map and the page browser.
-- Version 2.4.4 adds a shared **Button layout** setting for Select and Back. Switch between Nintendo and PlayStation/Xbox without changing your reading shortcuts.
-- Version 2.4.3 adds controller navigation in the bottom formatting panel and cover grids in History and Collections. Back and Close work in book details, the book map, the page browser and additional windows with a native return action.
-- Version 2.4.2 adds navigation in the file browser. Explicit Files bindings take priority over the shared Menu controls.
-- Version 2.4.1 adds gamepad controls to the configurator, including binding edits, action selection and the input report. It uses the existing **Dialogs** profile.
-- Version 2.4.0 adds a **Dialogs** tab. Standard KOReader dialogs in other plugins work without changes to those plugins.
-- Version 2.3.1 adds the **Plugins** tab for windows that support gamepad navigation, including the gamepad build of Story Guide. This profile is independent of the KOReader menu.
-- Version 2.3.0 adds independent **Menu** and **Contents** tabs. Each has editable controller defaults. Existing reader and file manager bindings carry over.
-- Existing D-pad mappings survive first load. Hold a button assigned solely to increasing or decreasing brightness to repeat its configured step after 450 ms and every 180 ms thereafter. Release it to stop. Page turns and other actions fire once per press. A controller's hardware turbo mode may still send separate presses.
-- Assigning an occupied button offers **Swap** or **Move**. Cancel preserves the previous mapping. Separate keyboards can keep different actions for the same key.
-- Left-stick and D-pad directions share bindings. Right-stick directions are distinct from L2/R2. A trigger reported as both an axis and a key fires once while the two signals overlap. Each controller tracks its own held button. Opening and closing diagnostics clears the input state.
-- Confirming a numeric value replaces the previous action. Cancelling leaves the binding unchanged. Common shortcuts added to a sequence are included in its execution order. Older incomplete orders are repaired when loaded.
-- The plugin keeps the stock Android event pump, touchscreen and system keys. Reader and file manager actions use KOReader's event adapter and widget tree. Navigation uses the foreground menu's own focus and selection methods. The plugin leaves UIManager.sendEvent intact.
-- The filters require named Lua upvalues in the Android backend. If the interface changes, the settings screen reports that input is unavailable and the stock handlers remain active. This dependency is internal to KOReader.
-- On a BOOX Go 7 with 32 brightness steps, controller brightness changes use the Onyx light API without opening the system slider. This keeps D-pad presses and releases in KOReader. If the optional API is unavailable, the normal Android setter runs.
-- Reader controls were tested with KOReader v2026.07.1 on a BOOX Go 7 with an 8BitDo Micro. Menu and dialog controls were tested with the same KOReader version in an Android 15 emulator using a virtual controller. The device list below is from upstream.
-
-</details>
-
-<details>
 <summary>Original plugin demo and screenshots</summary>
 
 <img src="demo.gif" height="400" />
@@ -98,7 +73,9 @@ Open **Tools → Bluetooth Configurator**. The first tab is **Reader** when read
 3. Press the button you want to assign on your controller, page turner or keyboard. The plugin records the button and [device type](#multiple-devices-and-keyboards).
 4. Choose the action you want the button to trigger.
 
-Bindings are saved automatically. Use the 🗑 icon to remove a binding.
+If the button is already assigned, choose **Swap** to exchange actions, **Move** to reassign the button or **Cancel** to keep both bindings. Changes are saved automatically. Use the 🗑 icon to remove a binding.
+
+The left stick shares the D-pad bindings. Hold a button assigned solely to raising or lowering brightness to repeat the adjustment. Release it to stop.
 
 ## Choosing Select and Back
 
@@ -163,7 +140,7 @@ The plugin switches profiles when a standard KOReader menu or the book's table o
 | X | Switch from the reader's upper menu to formatting | Expand or collapse a section |
 | L2 / R2 | Previous / next tab in the main menu | Unassigned |
 
-In the reader and file manager, L1 and R1 wrap between the first and last tabs. L2 and R2 remain available as tab shortcuts. If you saved a **Menu** profile before 2.4.6, it keeps its assignments. To use the new behavior without resetting the profile, set L1 to **Previous tab or page** and R1 to **Next tab or page** in **Menu**.
+In the reader and file manager, L1 and R1 wrap between the first and last tabs. L2 and R2 remain available as tab shortcuts. If L1 and R1 still turn pages in the upper menu, set L1 to **Previous tab or page** and R1 to **Next tab or page** in **Menu**.
 
 Use ↑ or ↓ to highlight a row. In the table of contents navigation starts at the current chapter when it is on screen. With no highlight, A focuses the current chapter if visible, otherwise the first available row. A second press opens it. X also requires a highlighted chapter before it can expand or collapse a section. Each press moves once. The brightness hold feature stays in the reading and file manager profiles.
 
@@ -247,8 +224,6 @@ When editing File Manager bindings, reader-only categories like Reader, Paging, 
 
 Bluetooth Configurator keeps separate binding sets for the reader and the file manager, matching KOReader's gesture behavior. Open the plugin from the reader to edit reader bindings, or from the file manager to edit file manager bindings.
 
-If you updated from a version before v2.2.0, your existing bindings were migrated into the **Reader** set automatically, and the new **File Manager** bindings started empty.
-
 Bindings are saved in KOReader's settings folder as `settings/bluetoothconfigurator.lua`. On Android, the full path is usually:
 
 ```text
@@ -267,13 +242,11 @@ When you set up a button, Bluetooth Configurator also notes what kind of device 
 - **Built-in keys** such as volume buttons on BOOX Go 7 are device-specific when captured. Previously saved controller bindings will no longer intercept these built-in keyboard keys. To use one intentionally, assign it again on that device.
 - **Devices that act as a full keyboard** (a real keyboard, or a controller in keyboard mode such as the 8BitDo Micro's K mode): the button only works from that one device. The same key from any other keyboard keeps doing what it normally does, so typing a note on a keyboard is never taken over by a controller binding. Bindings like this show the device's name in the list.
 
-### Upgrading from v2.2.5 or earlier
-
-Bindings set up before v2.2.6 don't record a device, so they keep working from any device, exactly as before. Nothing changes until you set a button up again.
-
-If a controller in keyboard mode is stopping some letters from being typed on a real keyboard, set up each of that controller's buttons again: tap the button in the binding list and press it on the controller. The controller's name then appears next to the button, and the keyboard types those letters normally.
+Older bindings without a device name can respond to any keyboard. If your controller shortcuts interfere with typing, reassign those buttons using the controller. Check that its name appears next to each binding.
 
 ## Updates
+
+See [GitHub Releases](https://github.com/Jovialamigo/bluetoothconfigurator.koplugin/releases) for release notes and downloads.
 
 Open **Tools → Bluetooth Configurator → ⚙ → Check for Updates**. Both the panel and updater use the installed `_meta.lua`. Only stable releases from the fork are offered. The upstream project cannot overwrite this fork through the updater.
 
@@ -281,7 +254,7 @@ Open **Tools → Bluetooth Configurator → ⚙ → Check for Updates**. Both th
 
 The installer requires a matching release filename and GitHub asset SHA-256 digest. It verifies the download, checks the archive layout, files, Lua syntax and version, and stages the new directory. The digest checks integrity against the release metadata and is not an independent publisher signature.
 
-Starting with updates installed **by v2.2.11**, the installer snapshots the existing Lua files before replacing them. During installation a temporary `main.lua` restores the snapshot on next startup if the process is interrupted. The new `main.lua` is installed last. This covers a process interruption during file replacement. A completed update that fails to run still needs manual recovery. Updating from an earlier version uses that version’s installer.
+The installer in v2.2.11 and later backs up the current Lua files before replacing them. During installation a temporary `main.lua` restores the snapshot on next startup if the process is interrupted. The new `main.lua` is installed last. This covers a process interruption during file replacement. A completed update that fails to run still needs manual recovery. Updating from an earlier version uses that version’s installer.
 
 Keep the previous version under `koreader/settings/bluetoothconfigurator_cache/backup-<old-version>` until the new version is working. A retry can add a timestamp to the backup name. To restore manually, close KOReader, move the failed plugin directory out of `plugins` and copy the backup there as `bluetoothconfigurator.koplugin`. Bindings live outside that directory.
 
