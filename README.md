@@ -1,10 +1,26 @@
 # Bluetooth Configurator for KOReader on Android
 
-Turn pages, adjust the frontlight and navigate KOReader with a Bluetooth gamepad, page turner or hardware keyboard. Set separate controls for books, the file browser, menus, the table of contents, dialogs and compatible plugins.
+**Use a Bluetooth gamepad for your whole reading session.** Pick a book from your library, jump to a chapter, adjust the frontlight and change the page layout without touching the screen. With a compatible version of [Story Guide](#plugin-windows-and-story-guide) installed, you can even look up a character and return to your book with the same controller.
+
+Controls switch automatically as you move through KOReader. Assign ↑ to increase brightness while reading, then hold it to brighten the screen. Open a menu and ↑ moves the highlight instead. Close the menu and your reading shortcuts are back.
 
 [**Download the latest release**](https://github.com/Jovialamigo/bluetoothconfigurator.koplugin/releases/latest) · [Button layouts](#choosing-select-and-back) · [Menu controls](#menu-and-table-of-contents) · [Troubleshooting](#if-your-controller-is-not-working)
 
-This Android fork builds on [TitanDrive’s Bluetooth Configurator v2.2.7](https://github.com/titandrive/bluetoothconfigurator.koplugin/tree/e424771a3294d9a0be303f4e104bf2fc87db2c73). The `main` branch contains the [plugin source](bluetoothconfigurator.koplugin/), [tests](tests/) and [release build script](scripts/build-release.sh).
+## What you can do with a gamepad
+
+| Where | What you can do |
+| --- | --- |
+| [Library](#file-browser) | Browse folders, move between covers in History and Collections, and open a book. |
+| [Reading](#menu-and-table-of-contents) | Turn pages, adjust brightness, expand the table of contents and jump to a chapter. |
+| [Menus and formatting](#reader-menus-and-formatting) | Switch tabs with L1/R1, open submenus, change formatting and go back one level or close the menu. |
+| [Book map and statistics](#book-and-statistics-screens) | Pick a page from its thumbnail, check reading statistics or choose a day on the calendar. |
+| [Dialogs](#standard-dialogs) | Change numeric settings, choose files and folders, and confirm or cancel prompts. |
+| [Other plugins](#plugin-windows-and-story-guide) | Use standard KOReader dialogs and navigate custom screens in compatible plugins such as Story Guide. |
+| [Bluetooth Configurator](#using-a-gamepad-in-bluetooth-configurator) | Remap buttons, choose a PlayStation/Xbox or Nintendo layout and check for updates. |
+
+Customize the six profiles for reading, files, menus, the table of contents, dialogs and plugins. You can also assign shortcuts to a **Bluetooth page turner or hardware keyboard**.
+
+For **text entry**, use the touchscreen or a keyboard. The gamepad moves between selectable controls, so some gestures, long presses and custom plugin screens still require touch.
 
 ## Installation
 
@@ -77,13 +93,12 @@ Tested on a **BOOX Go 7** with an **8BitDo Micro** and KOReader v2026.07.1. Use 
 
 Open **Tools → Bluetooth Configurator**. The first tab is **Reader** when reading a book or **Files** when browsing. The **Menu**, **Contents**, **Plugins** and **Dialogs** tabs are available from either screen. The checkmark identifies the profile you are editing.
 
-- Tap **Add Binding** to create a new binding
-- Tap **"tap to set..."**. The plugin will begin listening for your controller, page turner, or keyboard.
-- Press the desired button you want to pair. The plugin captures the button and notes which kind of device it came from (see [Multiple Devices and Keyboards](#multiple-devices-and-keyboards)).
-- Select the action you want it to trigger
-- Use the 🗑 icon to remove a binding
+1. Choose **Add Binding** with the gamepad or touchscreen.
+2. Select **tap to set...** to start listening for input.
+3. Press the button you want to assign on your controller, page turner or keyboard. The plugin records the button and [device type](#multiple-devices-and-keyboards).
+4. Choose the action you want the button to trigger.
 
-Bindings are saved automatically. Each profile can assign the same button to a different action.
+Bindings are saved automatically. Use the 🗑 icon to remove a binding.
 
 ## Choosing Select and Back
 
@@ -271,6 +286,8 @@ Starting with updates installed **by v2.2.11**, the installer snapshots the exis
 Keep the previous version under `koreader/settings/bluetoothconfigurator_cache/backup-<old-version>` until the new version is working. A retry can add a timestamp to the backup name. To restore manually, close KOReader, move the failed plugin directory out of `plugins` and copy the backup there as `bluetoothconfigurator.koplugin`. Bindings live outside that directory.
 
 ## Development
+
+This Android fork builds on [TitanDrive’s Bluetooth Configurator v2.2.7](https://github.com/titandrive/bluetoothconfigurator.koplugin/tree/e424771a3294d9a0be303f4e104bf2fc87db2c73). The `main` branch contains the [plugin source](bluetoothconfigurator.koplugin/), [tests](tests/) and [release build script](scripts/build-release.sh).
 
 From this repository root on Linux or macOS, run `luajit tests/check.lua`. Tests include menu interactions, simulated Android input and interrupted installations in temporary directories. Set `KOREADER_BASE` to a directory containing `ffi/sha2.lua` for the extra checksum test. Build a ZIP with `./scripts/build-release.sh`. Keep the generated versioned filename when attaching it to a release tagged `vX.Y.Z`.
 
