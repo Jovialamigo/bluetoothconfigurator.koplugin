@@ -1,0 +1,203 @@
+-- Run from the repository root with LuaJIT. No network or Android dependencies.
+package.path = "./bluetoothconfigurator.koplugin/?.lua;" .. package.path
+local B = require("bt_bindings")
+local R = require("bt_release")
+local meta = require("_meta")
+local passed = 0
+local function test(name, fn)
+    fn()
+    passed = passed + 1
+    print("ok", name)
+end
+
+local keyboard = { keyboard_type = 2, name = "Keyboard", vendor_id = 1, product_id = 2 }
+local second = { keyboard_type = 2, name = "Other", vendor_id = 1, product_id = 2 }
+local pad = { keyboard_type = 1 }
+test("specific device and controller scopes beat the legacy wildcard", function()
+    local lookup = B.index{ B.button(29), B.button(29, pad), B.button(29, keyboard) }
+    assert(lookup(29, keyboard) == 3 and lookup(29, pad) == 2)
+    assert(lookup(29, second) == 1 and lookup(29, nil) == 1)
+    assert(not lookup(30, pad))
+end)
+
+test("swap retains actions and moves device identity with the key", function()
+    local rows = { B.button(29, keyboard), B.button(96, pad) }
+    rows[1].actions, rows[2].actions = { page_jmp = 1 }, { page_jmp = -1 }
+    assert(not B.conflict(rows, 2, B.button(29, second)))
+    local target = B.button(29, keyboard)
+    assert(B.conflict(rows, 2, target) == 1 and rows[2].keycode == 96)
+    B.assign(rows, 2, target, 1)
+    assert(B.index(rows)(96, pad) == 1 and B.index(rows)(29, keyboard) == 2)
+    assert(rows[1].actions.page_jmp == 1 and rows[2].actions.page_jmp == -1)
+end)
+
+test("moving to a blank row leaves no duplicate", function()
+    local rows = { B.button(22, pad), {} }
+    local target = B.button(22, pad)
+    B.assign(rows, 2, target, B.conflict(rows, 2, target))
+    assert(rows[1].keycode == nil and B.index(rows)(22, pad) == 2)
+end)
+
+-- Give the adapter a native-shaped Lua event pump with real named upvalues.
+local ffi = require("ffi")
+ffi.cdef[[ enum { EV_KEY=1, AKEY_EVENT_ACTION_DOWN=0, AMOTION_EVENT_ACTION_CANCEL=3 }; ]]
+local function field(name)
+    return function(e) return e[name] or 0 end
+end
+package.loaded.android = {
+    lib = {
+        AInputEvent_getDeviceId = field("id"), AInputEvent_getSource = field("source"),
+        AKeyEvent_getAction = field("action"), AKeyEvent_getKeyCode = field("code"),
+        AKeyEvent_getRepeatCount = field("repeats"), AKeyEvent_getEventTime = field("time"),
+        AMotionEvent_getEventTime = field("time"), AMotionEvent_getAction = field("action"),
+        AMotionEvent_getAxisValue = function(e, index) return e[index] or 0 end,
+    },
+}
+local adapter = require("input_android_patched")
+local events, touches, keys = {}, 0, 0
+local function genEmuEvent(_, code, value)
+    events[#events + 1] = { code, value }
+end
+local function keyEventHandler(e)
+    keys = keys + 1
+    genEmuEvent(1, e.code, e.action)
+    return 0
+end
+local function motionEventHandler() touches = touches + 1 end
+local function wait(e)
+    if e.source then return motionEventHandler(e) end
+    return keyEventHandler(e)
+end
+local backend = { waitForEvent = wait }
+test("unsupported input pumps remain intact", function()
+    local unknown = { waitForEvent = function() return 7 end }
+    assert(not pcall(adapter.attach, unknown, 32767))
+    assert(not unknown.bt_configurator and unknown.waitForEvent() == 7)
+end)
+test("mapped keys fire once, unbound keys and touch go to stock handlers", function()
+    adapter.attach(backend, 32767)
+    adapter.attach(backend, 32767)
+    backend.bt_configurator.lookup = function(code) if code == 96 then return 3 end end
+    assert(wait{ code = 96 } == 1)
+    wait{ code = 96, repeats = 1 }
+    wait{ code = 96, action = 1 }
+    assert(#events == 1 and events[1][1] == 32767 and events[1][2] == 3 and keys == 0)
+    assert(wait{ code = 24 } == 0 and keys == 1)
+    wait{ source = 0x1002 }
+    assert(touches == 1 and #events == 2)
+end)
+test("axis hysteresis, per-controller state and independent right stick", function()
+    events = {}
+    backend.bt_configurator.lookup = function(code) return code end
+    local function move(id, x, z)
+        wait{ id = id, source = 0x01000010, [15] = x, [11] = z }
+    end
+    move(1, 1); move(1, .48); move(1, .75); move(2, 1)
+    move(1, 0); move(1, -1); move(1, 0, 1)
+    assert(#events == 4 and events[1][2] == 22 and events[2][2] == 22)
+    assert(events[3][2] == 21 and events[4][2] == 902)
+end)
+test("capture consumes the press and does not execute the old assignment", function()
+    events = {}
+    local captured
+    backend.bt_configurator.capture_callback = function(code) captured = code end
+    wait{ code = 97 }
+    assert(captured == 97 and #events == 1 and events[1][2] == 0)
+    backend.bt_configurator.capture_callback = function(code) captured = code end
+    wait{ source = 0x01000010, [15] = 1, [16] = -1 }
+    assert(captured == 22 and #events == 2 and events[2][2] == 0)
+end)
+
+test("first load keeps all D-pad rows, legacy actions, system keys and UI dispatch", function()
+    local rows = {}
+    for i = 19, 22 do rows[#rows + 1] = { keycode = i, action = "next_page" } end
+    local store = { bindings_reader = rows, bindings_filemanager = {} }
+    function store:readSetting(k) return self[k] end
+    function store:saveSetting(k, value) self[k] = value end
+    function store:flush() end
+    local ui = { sendEvent = function() end }
+    local original = ui.sendEvent
+    local input = { input = backend, event_map = { [10001] = "OutOfSS" }, event_map_adapter = {} }
+    package.loaded["ui/widget/container/inputcontainer"] = { extend = function(_, t) return t end }
+    package.loaded["ui/uimanager"] = ui
+    package.loaded["ui/event"] = { new = function(_, ...) return {...} end }
+    package.loaded.device = { isAndroid = function() return true end, input = input }
+    package.loaded.datastorage = { getSettingsDir = function() return "." end }
+    package.loaded.luasettings = { open = function() return store end }
+    package.loaded.bluetooth_updater = { getInstalledVersion = function() return meta.version end }
+    package.loaded.logger = {}
+    package.loaded.dispatcher = { registerAction = function() end }
+    local plugin = require("main")
+    local instance = setmetatable({ ui = { document = {}, menu = { registerToMainMenu = function() end } } },
+        { __index = plugin })
+    instance:init()
+    assert(#store.bindings_reader == 4 and rows[4].actions.page_jmp == 1)
+    assert(backend.bt_configurator.lookup(22, pad) == 4)
+    assert(input.input == backend and ui.sendEvent == original and input.event_map[10001] == "OutOfSS")
+    instance:onCloseDocument()
+    assert(not backend.bt_configurator.lookup(22, pad))
+end)
+
+test("version comparison and release selection", function()
+    assert(R.newer("v2.10.0", "2.9.9") and R.newer("v2.2.7", "2.2.7") == false)
+    assert(R.newer("v2.2.8-rc1", "2.2.7") == nil and not R.newer("v2.1.1", "2.2.0"))
+    local tag = "v3.0.0"
+    local name = R.directory .. "-" .. tag .. ".zip"
+    local a = { name = name, digest = "sha256:" .. string.rep("a", 64),
+        browser_download_url = "https://github.com/x/y/releases/download/" .. tag .. "/" .. name }
+    local release = { tag_name = tag, assets = { { name = "wrong.zip" }, a } }
+    assert(R.describe(release, "2.2.7", "x/y").url == a.browser_download_url)
+    release.prerelease = true
+    assert(not R.describe(release, "2.2.7", "x/y"))
+    release.prerelease = false
+    release.assets[3] = a
+    assert(not R.describe(release, "2.2.7", "x/y"))
+    release.assets[3], a.digest = nil, nil
+    assert(not R.describe(release, "2.2.7", "x/y"))
+end)
+
+local function archive(extra)
+    local content, entries = {}, {}
+    for _, name in ipairs{ "_meta", "main", "bt_release", "bt_http", "bt_bindings",
+        "bluetooth_updater", "input_android_patched" } do
+        local path = R.directory .. "/" .. name .. ".lua"
+        local file = assert(io.open(path))
+        local bytes = file:read("*a")
+        file:close()
+        content[#content + 1] = bytes
+        entries[#entries + 1] = { path = path, mode = "file", size = #bytes, index = #content }
+    end
+    entries[#entries + 1] = extra
+    return {
+        iterate = function()
+            local i = 0
+            return function() i = i + 1; return entries[i] end
+        end,
+        extractToMemory = function(_, index) return content[index] end,
+    }
+end
+test("release validation rejects links, traversal, duplicates and mismatched versions", function()
+    assert(R.readArchive(archive(), meta.version))
+    assert(not R.readArchive(archive(), "9.0.0"))
+    for _, name in ipairs{ "main.lua", "../other.lua", "nested/main.lua", "/abs.lua", "x.txt" } do
+        assert(not R.readArchive(archive{ path = R.directory .. "/" .. name, mode = "file", size = 1 }, meta.version))
+    end
+    assert(not R.readArchive(archive{ path = R.directory .. "/other.lua", mode = "link", size = 1 }, meta.version))
+end)
+test("a failed installation renames the backup back into place", function()
+    local locations = { old = "v1", staged = "v2" }
+    local ok = R.replace("old", "staged", "backup", function(a, b)
+        if a == "staged" then return false end
+        locations[b], locations[a] = locations[a], nil
+        return true
+    end)
+    assert(not ok and locations.old == "v1" and not locations.backup)
+end)
+if os.getenv("KOREADER_BASE") then
+    package.path = os.getenv("KOREADER_BASE") .. "/?.lua;" .. package.path
+    test("SHA-256 of a changed ZIP fails verification", function()
+        local hash = require("ffi/sha2").sha256("archive")
+        assert(R.verify("archive", hash) and not R.verify("changed", hash))
+    end)
+end
+print(passed .. " tests passed")

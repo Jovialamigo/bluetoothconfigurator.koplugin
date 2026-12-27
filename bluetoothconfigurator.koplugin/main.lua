@@ -1,3 +1,28 @@
+--[[
+MIT License
+
+Copyright (c) 2026 TitanDrive
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+]]
+
 local InputContainer = require("ui/widget/container/inputcontainer")
 local UIManager = require("ui/uimanager")
 local Device = require("device")
@@ -5,8 +30,12 @@ local DataStorage = require("datastorage")
 local LuaSettings = require("luasettings")
 local logger = require("logger")
 
-local PLUGIN_VERSION = "2.2.4"
-local GITHUB_REPO    = "titandrive/bluetoothconfigurator.koplugin"
+if not Device:isAndroid() then return { disabled = true } end
+local Bindings = require("bt_bindings")
+local Event = require("ui/event")
+local Updater = require("bluetooth_updater")
+local PLUGIN_VERSION = Updater.getInstalledVersion()
+local GITHUB_REPO = Updater.repository
 local SETTINGS_FILE  = DataStorage:getSettingsDir() .. "/bluetoothconfigurator.lua"
 
 
@@ -126,7 +155,7 @@ local function normalizeBinding(binding)
 end
 
 local function executeBinding(binding)
-    if binding.actions then
+    if binding.actions and next(binding.actions) then
         local dispatcher = getDispatcher()
         dispatcher:init()
         dispatcher:execute(binding.actions)
@@ -260,7 +289,8 @@ local function actionLabel(binding, common_actions)
     return "Nothing"
 end
 
-local SLOT = "BTurner_"
+local VIRTUAL_KEY = 0x7fff -- KOReader reserves 10000 and up for system events.
+local ACTION = "BluetoothControllerAction"
 local bt_settings
 
 local function getSettings()
@@ -283,52 +313,10 @@ local function copyBindings(bindings)
     return copy
 end
 
--- ── Which device a button belongs to ─────────────────────────────────
--- A button set up from a page turner or gamepad works from every page turner or gamepad (scope
--- "controllers"), so several turners share one set of bindings. A button set up from a device that
--- presents itself as a full keyboard (a controller in keyboard mode sends letter keys) is tied to that
--- one device (scope "device"), so the same letter from a real keyboard still types. Bindings made
--- before devices were recorded (no scope) keep working from any device.
-
--- Bound buttons reach KOReader as these codes (one per slot) when routed by device.
-local ROUTED_BASE = 10000
--- android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC
-local KEYBOARD_TYPE_ALPHABETIC = 2
-
-local function isFullKeyboard(info)
-    return info ~= nil and info.keyboard_type == KEYBOARD_TYPE_ALPHABETIC
-end
-
-local function sameDevice(recorded, info)
-    return recorded ~= nil and info ~= nil
-        and recorded.name == info.name
-        and tonumber(recorded.vendor_id) == tonumber(info.vendor_id)
-        and tonumber(recorded.product_id) == tonumber(info.product_id)
-end
-
---- Record where a newly set-up button came from (see above).
-local function setBindingDevice(binding, info)
-    if info == nil then
-        -- device unknown: keep the old behaviour, any device
-        binding.scope, binding.device = nil, nil
-    elseif isFullKeyboard(info) then
-        binding.scope = "device"
-        binding.device = { name = info.name, vendor_id = info.vendor_id, product_id = info.product_id }
-    else
-        binding.scope, binding.device = "controllers", nil
-    end
-end
-
---- Does a press of a bound key from this device fire the binding?
-local function bindingMatches(binding, info)
-    if binding.scope == "device" then return sameDevice(binding.device, info) end
-    if binding.scope == "controllers" then return info ~= nil and not isFullKeyboard(info) end
-    return true
-end
-
-local function saveBindingsToFile(context, bindings)
+local function saveBindings(context, bindings)
     local cfg = CONTEXTS[context] or CONTEXTS.reader
     local settings = getSettings()
+    settings:saveSetting("dpad_cleaned", true) -- also safe if returning to 2.2.7
     settings:saveSetting(cfg.file_setting, bindings)
     settings:flush()
 end
@@ -348,13 +336,10 @@ local function migrateSettings()
                 migrated = true
             end
         end
-        if context == "reader" and G_reader_settings:readSetting("bt_configurator_dpad_cleaned") then
-            settings:saveSetting("dpad_cleaned", true)
-            migrated = true
-        end
     end
 
     if migrated then
+        settings:saveSetting("dpad_cleaned", true)
         settings:flush()
     end
 end
@@ -365,40 +350,18 @@ local function loadBindings(context)
     local saved = settings:readSetting(cfg.file_setting)
 
     if saved then
-        -- One-time cleanup: remove D-pad rows that were auto-added in a previous version
-        if context == "reader"
-                and not settings:readSetting("dpad_cleaned")
-                and not G_reader_settings:readSetting("bt_configurator_dpad_cleaned") then
-            local cleaned = {}
-            for _, b in ipairs(saved) do
-                if not (b.keycode and b.keycode >= 19 and b.keycode <= 22) then
-                    cleaned[#cleaned + 1] = b
-                end
-            end
-            G_reader_settings:saveSetting("bt_configurator_dpad_cleaned", true)
-            for _, b in ipairs(cleaned) do
-                normalizeBinding(b)
-            end
-            settings:saveSetting(cfg.file_setting, cleaned)
-            settings:saveSetting("dpad_cleaned", true)
-            settings:flush()
-            return cleaned
-        end
+        -- D-pad rows have no reliable origin marker. Keep all user data,
+        -- including bindings first saved on an unconfigured installation.
         local changed = false
         for _, b in ipairs(saved) do
             changed = normalizeBinding(b) or changed
         end
         if changed then
-            settings:saveSetting(cfg.file_setting, saved)
-            settings:flush()
+            saveBindings(context, saved)
         end
         return saved
     end
     return copyBindings(cfg.default_bindings)
-end
-
-local function saveBindings(context, bindings)
-    saveBindingsToFile(context, bindings)
 end
 
 local function getCurrentContext(plugin)
@@ -416,99 +379,24 @@ local function isPluginContextActive(plugin)
         or plugin._active_context == BluetoothTurner._runtime_context
 end
 
--- Give every binding a key event and a handler, however many there are.
-local function ensureKeyEvents(plugin, count)
-    plugin.key_events = plugin.key_events or {}
-    for i = 1, count do
-        local slot = i
-        local name = SLOT .. slot
-        plugin.key_events[name] = plugin.key_events[name] or { { name } }
-        BluetoothTurner["on" .. name] = BluetoothTurner["on" .. name] or function(self)
-            local bindings = self._bindings_by_context[self._active_context] or {}
-            local binding = bindings[slot]
-            if binding then executeBinding(binding) end
-            return true
-        end
-    end
-end
-
-local function ensureFileManagerSendEventHook(plugin)
-    if UIManager._bt_configurator_original_sendEvent then return end
-
-    UIManager._bt_configurator_original_sendEvent = UIManager.sendEvent
-    UIManager.sendEvent = function(manager, event)
-        local key = event and event.args and event.args[1]
-        if BluetoothTurner._runtime_context == "filemanager"
-                and plugin._active_context == "filemanager"
-                and event
-                and (event.handler == "onKeyPress" or event.handler == "onKeyRepeat")
-                and key then
-            local active_bindings = plugin._bindings_by_context.filemanager or {}
-            for slot, binding in ipairs(active_bindings) do
-                local name = SLOT .. slot
-                if binding.keycode and key:match({ name }) then
-                    executeBinding(binding)
-                    return
-                end
-            end
-        end
-        return manager:_bt_configurator_original_sendEvent(event)
-    end
-end
-
+-- Route a private event through the normal widget tree in both contexts.
+-- Modal windows retain focus. No UIManager method or hardware key is replaced.
 local function applyBindings(plugin)
     if not isPluginContextActive(plugin) then return end
+    local bridge = Device.input.input.bt_configurator
+    if not bridge then return end
+    local context = plugin._active_context
+    bridge.lookup = Bindings.index(plugin._bindings_by_context[context] or {})
+    Device.input.event_map_adapter[ACTION] = function(ev)
+        if ev.value > 0 then return Event:new(ACTION, context, ev.value) end
+    end
+end
 
-    local bindings = plugin._bindings_by_context[plugin._active_context] or {}
-    ensureKeyEvents(plugin, #bindings)
-    if plugin._active_context == "filemanager" then
-        ensureFileManagerSendEventHook(plugin)
-    end
-
-    local to_clear = {}
-    for code, name in pairs(Device.input.event_map) do
-        if type(name) == "string" and name:sub(1, #SLOT) == SLOT then
-            to_clear[#to_clear + 1] = code
-        end
-    end
-    for _, code in ipairs(to_clear) do
-        Device.input.event_map[code] = nil
-    end
-
-    local input = Device.input.input
-    if type(input) == "table" and input.supports_routing then
-        -- Each bound key is sent as its slot's own code only from a matching device; from any other
-        -- device it stays the ordinary key it is.
-        local by_code = {}
-        for i, binding in ipairs(bindings) do
-            if binding.keycode then
-                Device.input.event_map[ROUTED_BASE + i] = SLOT .. i
-                by_code[binding.keycode] = by_code[binding.keycode] or {}
-                table.insert(by_code[binding.keycode], i)
-            end
-        end
-        input.route_key = function(code, info)
-            local slots = by_code[code]
-            if not slots then return code end
-            -- the most specific binding wins: this device, then controllers, then any device
-            for _, scope in ipairs({ "device", "controllers", false }) do
-                for _, i in ipairs(slots) do
-                    local binding = bindings[i]
-                    if (binding.scope or false) == scope and bindingMatches(binding, info) then
-                        return ROUTED_BASE + i
-                    end
-                end
-            end
-            return code
-        end
-        return
-    end
-
-    for i, binding in ipairs(bindings) do
-        if binding.keycode then
-            Device.input.event_map[binding.keycode] = SLOT .. i
-        end
-    end
+function BluetoothTurner:onBluetoothControllerAction(context, slot)
+    if context ~= getCurrentContext(self) or context ~= BluetoothTurner._runtime_context then return end
+    local binding = self._bindings_by_context[context][slot]
+    if binding then executeBinding(binding) end
+    return true
 end
 
 local KEY_NAMES = {
@@ -519,7 +407,10 @@ local KEY_NAMES = {
     [91]  = "Mute",       [92]  = "Page Up",      [93] = "Page Down",
     [96]  = "Button A",   [97]  = "Button B",     [99] = "Button X",
     [100] = "Button Y",   [102] = "L1",           [103] = "R1",
-    [104] = "L2",           [105] = "R2",
+    [104] = "L2", [105] = "R2", [106] = "L3", [107] = "R3",
+    [108] = "Start", [109] = "Select", [110] = "Mode",
+    [901] = "Right stick left", [902] = "Right stick right",
+    [903] = "Right stick up", [904] = "Right stick down",
 }
 
 local function keycodeLabel(code)
@@ -534,19 +425,23 @@ local function bindingLabel(binding)
     local label = keycodeLabel(binding.keycode)
     if binding.keycode and binding.scope == "device" and binding.device and binding.device.name then
         local name = binding.device.name
-        if #name > 16 then name = name:sub(1, 15) .. "…" end
+        if #name > 24 then name = require("util").fixUtf8(name:sub(1, 23), "") .. "…" end
         label = label .. " · " .. name
     end
     return label
 end
 
 function BluetoothTurner:init()
-    pcall(function()
-        if Device:isAndroid() then
-            local patched = dofile(self.path .. "/input_android_patched.lua")
-            Device.input.input = patched
-        end
-    end)
+    local input = Device.input
+    if not input.input.bt_configurator then
+        local ok, err = pcall(function()
+            assert(not input.event_map[VIRTUAL_KEY] and not input.event_map_adapter[ACTION],
+                "controller event slot already used")
+            require("input_android_patched").attach(input.input, VIRTUAL_KEY)
+            input.event_map[VIRTUAL_KEY] = ACTION
+        end)
+        if not ok then logger.warn("Bluetooth Configurator input unavailable:", err) end
+    end
     setActiveContext(self, getCurrentContext(self))
     migrateSettings()
     self._bindings_by_context = {
@@ -554,22 +449,6 @@ function BluetoothTurner:init()
         filemanager = loadBindings("filemanager"),
     }
     applyBindings(self)
-    if self.ui and self.ui.registerPostInitCallback then
-        self.ui:registerPostInitCallback(function()
-            if BluetoothTurner._runtime_context ~= "reader" then
-                setActiveContext(self, "filemanager")
-            end
-            applyBindings(self)
-        end)
-    end
-    UIManager:scheduleIn(0.1, function()
-        if self.ui and not self.ui.document then
-            if BluetoothTurner._runtime_context ~= "reader" then
-                setActiveContext(self, "filemanager")
-            end
-            applyBindings(self)
-        end
-    end)
     self:onDispatcherRegisterActions()
     self.ui.menu:registerToMainMenu(self)
 end
@@ -586,6 +465,7 @@ function BluetoothTurner:onCloseDocument()
 end
 
 function BluetoothTurner:onResume()
+    if Device.input.input.bt_configurator then require("input_android_patched").reset() end
     local context = getCurrentContext(self)
     if not (context == "filemanager" and BluetoothTurner._runtime_context == "reader") then
         setActiveContext(self, context)
@@ -594,13 +474,9 @@ function BluetoothTurner:onResume()
     self:backgroundUpdateCheck()
 end
 
-local function bluetooth_updater()
-    return require("bluetooth_updater")
-end
-
 function BluetoothTurner:backgroundUpdateCheck()
     if G_reader_settings:isFalse("bt_configurator_auto_update") then return end
-    bluetooth_updater().checkBackground(function(ver)
+    Updater.checkBackground(function(ver)
         local Notification = require("ui/widget/notification")
         Notification:notify("Bluetooth Configurator update available: v" .. ver,
             Notification.SOURCE_ALWAYS_SHOW)
@@ -634,7 +510,7 @@ function BluetoothTurner:showInputDiagnostics()
     local InfoMessage = require("ui/widget/infomessage")
     local Notification = require("ui/widget/notification")
     local TextViewer = require("ui/widget/textviewer")
-    local input = Device.input.input
+    local input = Device.input.input.bt_configurator
 
     if not input or not input.supports_input_debug then
         UIManager:show(InfoMessage:new{
@@ -711,7 +587,7 @@ function BluetoothTurner:showInputDiagnostics()
     local function scheduleRefresh()
         if refresh_scheduled or not active then return end
         refresh_scheduled = true
-        UIManager:scheduleIn(0, function()
+        UIManager:scheduleIn(0.2, function()
             refresh_scheduled = false
             if active and viewer then
                 viewer.text = buildReport()
@@ -754,9 +630,8 @@ function BluetoothTurner:showInputDiagnostics()
         -- everything needed for a support screenshot.
         if line and line ~= last_signature then
             last_signature = line
-            events[#events + 1] = line
-            if #events > 100 then table.remove(events, 1) end
-            logger.info("BluetoothConfigurator diagnostic event:", line:gsub("\n", " | "))
+            table.insert(events, 1, line)
+            if #events > 50 then table.remove(events) end
             scheduleRefresh()
         end
     end
@@ -818,7 +693,6 @@ function BluetoothTurner:showInfoPanel()
     local FrameContainer = require("ui/widget/container/framecontainer")
     local MovableContainer = require("ui/widget/container/movablecontainer")
     local VerticalGroup = require("ui/widget/verticalgroup")
-    local InputContainer = require("ui/widget/container/inputcontainer")
     local GestureRange = require("ui/gesturerange")
     local Blitbuffer = require("ffi/blitbuffer")
     local Size = require("ui/size")
@@ -844,7 +718,7 @@ function BluetoothTurner:showInfoPanel()
     local button_table = ButtonTable:new{
         width = panel_w,
         buttons = {
-            {{ text = "Version: " .. PLUGIN_VERSION, callback = function() end }},
+            {{ text = "Version: " .. PLUGIN_VERSION .. " (fork)", callback = function() end }},
             {{ text = "Check for Updates", callback = function() self:checkForUpdates() end }},
             {{ text = "Check for updates on wake: " .. (G_reader_settings:isFalse("bt_configurator_auto_update") and "Off" or "On"),
                callback = function()
@@ -931,7 +805,7 @@ function BluetoothTurner:showInfoPanel()
 end
 
 function BluetoothTurner:checkForUpdates()
-    bluetooth_updater().check()
+    Updater.check()
 end
 
 function BluetoothTurner:showSettings()
@@ -942,7 +816,6 @@ function BluetoothTurner:showSettings()
     local MovableContainer = require("ui/widget/container/movablecontainer")
     local ScrollableContainer = require("ui/widget/container/scrollablecontainer")
     local VerticalGroup = require("ui/widget/verticalgroup")
-    local InputContainer = require("ui/widget/container/inputcontainer")
     local GestureRange = require("ui/gesturerange")
     local Blitbuffer = require("ffi/blitbuffer")
     local Size = require("ui/size")
@@ -982,6 +855,8 @@ function BluetoothTurner:showSettings()
     end
 
     local function showActionPicker(row_index)
+        local gettext = require("gettext")
+        local lower = require("util").stringLower
         local dispatcher = getDispatcher()
         dispatcher:init()
         local picker_state = { updated = false }
@@ -994,21 +869,15 @@ function BluetoothTurner:showSettings()
         local item_table = {}
         dispatcher:addSubMenu(picker_state, item_table, picker_binding, "actions")
 
-        -- Only one action fires per button press, so drop categories that don't
-        -- make sense in the File Manager and the multi-action/QuickMenu
-        -- management rows dispatcher appends after the categories.
+        -- Match the localized dispatcher titles in KOReader's active language.
         local function isExcludedCategory(text)
-            if text == nil then return false end
-            if edit_context ~= "filemanager" then return false end
-
-            local lower_text = text:lower()
-            return lower_text == "reader"
-                or lower_text == "paging"
-                or lower_text == "rolling"
-                or lower_text == "document"
+            return edit_context == "filemanager" and (text == gettext("Reader")
+                or text == gettext("Reflowable documents (epub, fb2, txt…)")
+                or text == gettext("Fixed layout documents (pdf, djvu, pics…)"))
         end
         local filtered_item_table = {}
         for i, entry in ipairs(item_table) do
+            if item_table.max_per_page and i > item_table.max_per_page then break end
             if (i == 1 or entry.sub_item_table) and not isExcludedCategory(entry.text) then
                 filtered_item_table[#filtered_item_table + 1] = entry
             end
@@ -1072,7 +941,7 @@ function BluetoothTurner:showSettings()
         -- people familiar with dispatcher's own categories would look for them.
         if edit_context == "reader" then
             for _, entry in ipairs(item_table) do
-                if entry.text == "Reader" and entry.sub_item_table then
+                if entry.text == gettext("Reader") and entry.sub_item_table then
                     table.insert(entry.sub_item_table, 1, makeCommonActionItem(READER_COMMON_ACTIONS[2]))
                     table.insert(entry.sub_item_table, 1, makeCommonActionItem(READER_COMMON_ACTIONS[1]))
                     break
@@ -1119,7 +988,7 @@ function BluetoothTurner:showSettings()
         end
 
         local function doSearch(query)
-            query = query and query:lower() or ""
+            query = lower(query or "")
             if query == "" then
                 picker:switchItemTable("Select Action", item_table)
                 return
@@ -1127,7 +996,7 @@ function BluetoothTurner:showSettings()
             local results = {}
             for _, item in ipairs(flat_items) do
                 local text = item.text or (item.text_func and item.text_func()) or ""
-                if tostring(text):lower():find(query, 1, true) then
+                if lower(tostring(text)):find(query, 1, true) then
                     results[#results + 1] = item
                 end
             end
@@ -1279,33 +1148,55 @@ function BluetoothTurner:showSettings()
     end
 
     local function startCapture(row_index)
-        local msg
+        local bridge = Device.input.input.bt_configurator
+        if not bridge then
+            UIManager:show(InfoMessage:new{ text = "Controller input unavailable on this KOReader build." })
+            return
+        end
+        local msg, captured
         msg = InfoMessage:new{
             text = "Press a button on your Bluetooth device...",
             timeout = 10,
             dismiss_callback = function()
-                if Device.input.input then
-                    Device.input.input.capture_callback = nil
+                bridge.capture_callback = nil
+                if not captured and isPluginContextActive(self) then
+                    UIManager:nextTick(function() self:showSettings() end)
                 end
             end,
         }
         UIManager:show(msg)
-        if Device.input.input then
-            Device.input.input.capture_callback = function(code, device_info)
+        bridge.capture_callback = function(code, info)
+            -- Rebuild widgets only after Android has finished dispatching this event.
+            captured = true
+            UIManager:nextTick(function()
                 UIManager:close(msg)
-                bindings[row_index].keycode = code
-                setBindingDevice(bindings[row_index], device_info)
-                saveCurrentBindings()
-                applyBindings(self)
-                self:showSettings()
-            end
+                if not isPluginContextActive(self) then return end
+                local button = Bindings.button(code, info)
+                local other = Bindings.conflict(bindings, row_index, button)
+                local function assign()
+                    Bindings.assign(bindings, row_index, button, other)
+                    saveCurrentBindings()
+                    self:showSettings()
+                end
+                if not other then return assign() end
+                local swapping = bindings[row_index].keycode ~= nil
+                UIManager:show(require("ui/widget/confirmbox"):new{
+                    text = bindingLabel(button) .. " is already assigned to "
+                        .. actionLabel(bindings[other], common_actions) .. ". "
+                        .. (swapping and "Swap buttons?" or "Move this button to the new row?"),
+                    ok_text = swapping and "Swap" or "Move",
+                    ok_callback = assign,
+                    cancel_callback = function() self:showSettings() end,
+                })
+            end)
         end
     end
 
     local buttons = {}
     buttons[#buttons + 1] = {
         {
-            text = context_cfg.label .. " Bindings",
+            text = Device.input.input.bt_configurator and (context_cfg.label .. " Bindings")
+                or "Controller input unavailable on this build",
             callback = function() end,
         },
     }

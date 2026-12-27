@@ -11,14 +11,15 @@ if [ -z "$version" ]; then
     exit 1
 fi
 
-rm -f -- "$output_path"
+# Build from the plugin sources only. A fresh archive avoids stale entries.
+case "$output_path" in
+    /*) ;;
+    *) output_path="$PWD/$output_path" ;;
+esac
+test ! -e "$output_path" || { echo "Output already exists: $output_path" >&2; exit 1; }
 (
     cd "$repo_dir"
-    zip -q "$output_path" \
-        bluetoothconfigurator.koplugin/_meta.lua \
-        bluetoothconfigurator.koplugin/bluetooth_updater.lua \
-        bluetoothconfigurator.koplugin/input_android_patched.lua \
-        bluetoothconfigurator.koplugin/main.lua
+    zip -qX "$output_path" bluetoothconfigurator.koplugin/*.lua
 )
 
 # KOReader's unpackArchive(..., true) strips exactly one leading directory.

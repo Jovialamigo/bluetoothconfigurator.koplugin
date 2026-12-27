@@ -1,4 +1,16 @@
-# Bluetooth Configurator - A KOReader plugin for Android to configure page turners
+# Bluetooth Configurator for KOReader on Android
+
+This is [Jovialamigo’s fork](https://github.com/Jovialamigo/bluetoothconfigurator.koplugin) of [TitanDrive’s Bluetooth Configurator](https://github.com/titandrive/bluetoothconfigurator.koplugin), based on upstream v2.2.7. The fork uses the same folder and binding format. Run only one copy. Back up the original plugin directory and `settings/bluetoothconfigurator.lua` before switching.
+
+### Changes in the fork
+
+- Existing D-pad mappings survive first load. Android auto-repeat no longer fires repeated actions while a mapped button is held. A controller's hardware turbo mode may still send separate presses.
+- Assigning an occupied button offers **Swap** or **Move**. Cancel preserves the previous mapping. Separate keyboards can keep different actions for the same key.
+- Left-stick and D-pad directions share bindings. Right-stick directions are distinct from L2/R2. Axis state is tracked per Android device.
+- The plugin keeps the stock Android event pump, touchscreen and system keys. It routes mapped actions through KOReader's event adapter and widget tree. It does not replace UIManager.sendEvent. Some dialogs may take focus while open.
+- The filters require named Lua upvalues in the Android backend. If the interface changes, the settings screen reports that input is unavailable and the stock handlers remain active. This dependency is internal to KOReader.
+- The fork was exercised on KOReader v2026.07.1 in an Android 15 emulator using a virtual controller. The device list below is from upstream. Physical BOOX and controller testing of this fork is still pending.
+
 
 
 > [!IMPORTANT]
@@ -32,11 +44,11 @@ Bluetooth Configurator is a KOReader plugin that lets you easily and intuitively
 1. Download or clone this repository
 2. Copy the `bluetoothconfigurator.koplugin` folder into your KOReader `plugins` directory
 3. Restart KOReader
-4. Open **Plugins → Bluetooth Configurator** from either the file manager or the reader
+4. Open **Tools → Bluetooth Configurator** from either the file manager or the reader
 
 ## Usage
 
-Bluetooth Configurator keeps separate bindings for the reader and the file manager. Open **Plugins → Bluetooth Configurator** from the area you want to configure:
+Bluetooth Configurator keeps separate bindings for the reader and the file manager. Open **Tools → Bluetooth Configurator** from the area you want to configure:
 
 - Open it from the file manager to edit **File Manager** bindings
 - Open it while reading a book to edit **Reader** bindings
@@ -97,9 +109,19 @@ If a controller in keyboard mode is stopping some letters from being typed on a 
 
 ## Updates
 
-Updates can be checked for and installed from within the plugin. Open a book, then go to **Plugins → Bluetooth Configurator**, tap the ⚙ icon in the top right, and select **Check for Updates**. If an update is available, the plugin shows the release notes before installing. After you choose **Update and restart**, KOReader restarts automatically.
+Open **Tools → Bluetooth Configurator → ⚙ → Check for Updates**. Both the panel and updater use the installed `_meta.lua`. Only stable releases from the fork are offered. Until the first release, a manual check reports that no releases have been published. The upstream project cannot overwrite this fork through the updater.
 
-The settings panel also includes **Check for updates on wake**, which controls whether the plugin checks for updates when KOReader wakes or resumes.
+**Check for updates on wake** enables checks on opening a book and resuming KOReader. They run only with Wi-Fi on, at most once per hour in a session. The network request runs in a child process. Installation always requires confirmation. Exit and reopen KOReader if Android cannot restart it automatically.
+
+The installer requires a matching release filename and GitHub asset SHA-256 digest. It verifies the download, checks the archive layout, files, Lua syntax and version, and stages the new directory. The digest checks integrity against the release metadata and is not an independent publisher signature.
+
+After an update, find the previous version under `koreader/settings/bluetoothconfigurator_cache/backup-<old-version>`. If startup fails or installation was interrupted, close KOReader, move the failed plugin directory out of `plugins` and copy the backup there as `bluetoothconfigurator.koplugin`. Bindings live outside that directory. Move old backups to another location before updating from the same version again.
+
+## Development
+
+From this repository root, run `luajit tests/check.lua`. Set `KOREADER_BASE` to a directory containing `ffi/sha2.lua` for the extra checksum test. Build a ZIP with `./scripts/build-release.sh`. Keep the generated versioned filename when attaching it to a release tagged `vX.Y.Z`.
+
+For an offline update test in an isolated emulator, run `python3 tests/update_fixture.py <release.zip> <empty-dir>`. Install the generated test plugin in the emulator and copy `fixture.zip` to `/sdcard/fixture.zip`. Use **Check for Updates**, confirm installation, restart, and compare the resulting plugin files with the release ZIP. The fixture replaces only the test installation's version and HTTP transport. Never distribute it. To test rejection, change the fixture ZIP after generating the test plugin.
 
 ## Controller Input Diagnostics
 
@@ -115,7 +137,7 @@ The **Controller / Device** section appears once at the top after the first even
 
 Use **Clear** to discard the current device information and event samples while continuing to listen. Use **Back** to stop listening and return to the plugin settings page, or **Close** (including the title-bar close button) to stop listening and exit the report.
 
-If the report remains on **Waiting for controller input**, Android did not deliver that input to KOReader. This helps distinguish an Android connection or controller-mode problem from an unsupported key or axis mapping in the plugin.
+If the report stays empty, check pairing, controller mode, and whether KOReader reports an incompatible input backend.
 
 ## If Your Controller Is Not Working
 
@@ -124,7 +146,7 @@ If the report remains on **Waiting for controller input**, Android did not deliv
 3. Open **Bluetooth Configurator → ⚙ → bug/debug button**.
 4. Press every affected button several times, including both short presses and holds. If the controller has directional controls, triggers, or a joystick, exercise those too.
 5. Tap **Copy**. The copied report includes the controller identity and all captured key and axis events.
-6. [Open a GitHub issue](https://github.com/titandrive/bluetoothconfigurator.koplugin/issues/new) and paste the complete report. Also include:
+6. If you request support, review the report before sharing. Also include:
    - Controller brand and model
    - Android reader/phone model and Android version
    - KOReader version and Bluetooth Configurator version
@@ -132,9 +154,9 @@ If the report remains on **Waiting for controller input**, Android did not deliv
    - What each physical button should do
    - Whether the diagnostic screen captured nothing, captured an event that cannot be bound, or captured a binding that does not run
 
-Do not edit keycodes, scan codes, descriptors, or other values in the report. Those exact values are what make it possible to add support for an unfamiliar controller. The report does not include Bluetooth addresses or personal book data.
+Keycodes, scan codes and axis values are useful for diagnosing compatibility. You can redact the device descriptor before posting publicly.
 
-## Validated Devices
+## Devices tested by upstream
 Although this plugin should work with any Android based E-Reader and bluetooth controller, it has been validated with the following devices:
 
 ### E-Readers / Android Devices 
@@ -151,13 +173,6 @@ Although this plugin should work with any Android based E-Reader and bluetooth c
 - [Amazon Smart Selfie Ring](https://a.co/d/0aWYZfTW)
 - [ADZERD Page Turner Ring](https://a.co/d/09Ze3ATI)
 
-## Testers Needed
-As this plugin is in beta, testers are needed and appreciated! If you run into any controllers, hardware keyboards, actions that don't work, or other problems, don't hesitate to create an issue. I am a big proponent of accessibility and want this plugin to work perfectly for everyone. Page turners have been a life saver for me.
+## License and credits
 
-## License
-
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
-
-## AI Disclosure
-
-This plugin was developed with the assistance of [Claude Code](https://claude.ai/code) (Anthropic). All code was reviewed and tested by the author.
+The original project is by TitanDrive and is distributed under the [MIT License](LICENSE). Upstream disclosed assistance from Claude Code. The fork changes were developed with OpenAI Codex.
