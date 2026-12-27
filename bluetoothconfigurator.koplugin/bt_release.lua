@@ -79,14 +79,88 @@ function M.readArchive(archive, expected)
     return files
 end
 
--- Only two same-filesystem renames touch the active installation. Keep the
--- previous version outside the plugin search path for manual recovery.
-function M.replace(folder, stage, backup, rename)
-    rename = rename or os.rename
-    if not rename(folder, backup) then return nil, "Cannot back up the current plugin" end
-    if rename(stage, folder) then return true end
-    if rename(backup, folder) then return nil, "Install failed. Previous version restored" end
-    return nil, "Restore the previous plugin from " .. backup
+-- KOReader discovers plugins by main.lua. Keep that entry point available
+-- during the entire update, even on storage without directory exchange.
+local function copy(from, to)
+    local f = io.open(from, "rb")
+    if not f then return false end
+    local bytes = f:read("*a")
+    f:close()
+    return bytes and M.write(to, bytes)
+end
+
+function M.write(path, bytes)
+    local f = io.open(path, "wb")
+    if not f then return false end
+    local ok = f:write(bytes)
+    return f:close() and ok
+end
+
+-- Re-running rollback after a second interruption is safe. The old main
+-- goes back last. Nothing is imported from the partly updated directory.
+function M.restore(folder, backup, added, lfs)
+    local temp = folder .. "/.bt-restore"
+    local function restore(name)
+        return copy(backup .. "/" .. name, temp) and os.rename(temp, folder .. "/" .. name)
+    end
+    for name in lfs.dir(backup) do
+        if name:match("%.lua$") and name ~= "main.lua" and not restore(name) then return false end
+    end
+    for name in added:gmatch("[^/]+") do
+        local path = folder .. "/" .. name
+        if lfs.attributes(path) and not os.remove(path) then return false end
+    end
+    return restore("main.lua")
+end
+
+-- The temporary entry point uses only the saved version of this module.
+-- Paths are quoted as Lua literals. No downloaded text is interpolated.
+local recovery = [[
+local folder, backup, added = %q, %q, %q
+local release = dofile(backup .. "/bt_release.lua")
+assert(release.restore(folder, backup, added, require("libs/libkoreader-lfs")),
+    "Could not restore Bluetooth Configurator from " .. backup)
+return dofile(folder .. "/main.lua")
+]]
+
+function M.replace(folder, stage, backup, files, lfs)
+    local old, added = {}, {}
+    local snapshot = stage .. "/previous"
+    if not lfs.mkdir(snapshot) then return nil, "Cannot stage backup" end
+    for name in lfs.dir(folder) do
+        if name:match("%.lua$") then
+            local path = folder .. "/" .. name
+            if lfs.attributes(path, "mode") ~= "file" or not copy(path, snapshot .. "/" .. name) then
+                return nil, "Cannot back up " .. name
+            end
+            old[name] = true
+        end
+    end
+    for _, name in ipairs(required) do
+        if not old[name] then return nil, "Incomplete installation: " .. name end
+    end
+    for name in pairs(files) do
+        if not old[name] then added[#added + 1] = name end
+    end
+    local extra = table.concat(added, "/")
+    local guard = stage .. "/recovery"
+    if not M.write(guard, recovery:format(folder, backup, extra))
+        or lfs.attributes(backup) or not os.rename(snapshot, backup) then
+        return nil, "Cannot prepare recovery"
+    end
+    if not os.rename(guard, folder .. "/main.lua") then return nil, "Cannot install recovery entry point" end
+
+    local function rollback()
+        if M.restore(folder, backup, extra, lfs) then return nil, "Install failed. Previous version restored" end
+        return nil, "Recovery pending. Restart KOReader or restore from " .. backup
+    end
+    for name in pairs(files) do
+        if name ~= "main.lua" and not os.rename(stage .. "/" .. name, folder .. "/" .. name) then
+            return rollback()
+        end
+    end
+    if not os.rename(stage .. "/main.lua", folder .. "/main.lua") then return rollback() end
+    return true
 end
 
 return M

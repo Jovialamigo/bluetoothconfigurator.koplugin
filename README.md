@@ -6,7 +6,8 @@ This is [Jovialamigo’s fork](https://github.com/Jovialamigo/bluetoothconfigura
 
 - Existing D-pad mappings survive first load. Hold a button assigned solely to increasing or decreasing brightness to repeat its configured step after 450 ms and every 180 ms thereafter. Release it to stop. Page turns and other actions fire once per press. A controller's hardware turbo mode may still send separate presses.
 - Assigning an occupied button offers **Swap** or **Move**. Cancel preserves the previous mapping. Separate keyboards can keep different actions for the same key.
-- Left-stick and D-pad directions share bindings. Right-stick directions are distinct from L2/R2. Axis state is tracked per Android device.
+- Left-stick and D-pad directions share bindings. Right-stick directions are distinct from L2/R2. A trigger reported as both an axis and a key fires once while the two signals overlap. Each controller tracks its own held button. Opening and closing diagnostics clears the input state.
+- Confirming a numeric value replaces the previous action. Cancelling leaves the binding unchanged. Common shortcuts added to a sequence are included in its execution order. Older incomplete orders are repaired when loaded.
 - The plugin keeps the stock Android event pump, touchscreen and system keys. It routes mapped actions through KOReader's event adapter and widget tree. It does not replace UIManager.sendEvent. Some dialogs may take focus while open.
 - The filters require named Lua upvalues in the Android backend. If the interface changes, the settings screen reports that input is unavailable and the stock handlers remain active. This dependency is internal to KOReader.
 - On a BOOX Go 7 with 32 brightness steps, controller brightness changes use the Onyx light API without opening the system slider. This keeps D-pad presses and releases in KOReader. If the optional API is unavailable, the normal Android setter runs.
@@ -99,7 +100,8 @@ When updating from older versions, Bluetooth Configurator automatically migrates
 
 When you set up a button, Bluetooth Configurator also notes what kind of device you pressed it on:
 
-- **Page turners and gamepads**: a button set up from one works from all of them, so several page turners can share one set of bindings without setting each one up.
+- **Page turners and gamepads** share button mappings. The plugin recognizes Android gamepad and joystick sources and external non-alphabetic remotes. On Android versions before 10, D-pad sources are also accepted because the external-device flag is unavailable.
+- **Built-in keys** such as volume buttons on BOOX Go 7 are device-specific when captured. Previously saved controller bindings will no longer intercept these built-in keyboard keys. To use one intentionally, assign it again on that device.
 - **Devices that act as a full keyboard** (a real keyboard, or a controller in keyboard mode such as the 8BitDo Micro's K mode): the button only works from that one device. The same key from any other keyboard keeps doing what it normally does, so typing a note on a keyboard is never taken over by a controller binding. Bindings like this show the device's name in the list.
 
 ### Upgrading from v2.2.5 or earlier
@@ -116,11 +118,13 @@ Open **Tools → Bluetooth Configurator → ⚙ → Check for Updates**. Both th
 
 The installer requires a matching release filename and GitHub asset SHA-256 digest. It verifies the download, checks the archive layout, files, Lua syntax and version, and stages the new directory. The digest checks integrity against the release metadata and is not an independent publisher signature.
 
-After an update, find the previous version under `koreader/settings/bluetoothconfigurator_cache/backup-<old-version>`. If startup fails or installation was interrupted, close KOReader, move the failed plugin directory out of `plugins` and copy the backup there as `bluetoothconfigurator.koplugin`. Bindings live outside that directory. Move old backups to another location before updating from the same version again.
+Starting with updates installed **by v2.2.11**, the installer snapshots the existing Lua files before replacing them. During installation a temporary `main.lua` restores the snapshot on next startup if the process is interrupted. The new `main.lua` is installed last. This covers a process interruption during file replacement. A completed update that fails to run still needs manual recovery. Updating from an earlier version uses that version’s installer.
+
+Keep the previous version under `koreader/settings/bluetoothconfigurator_cache/backup-<old-version>` until the new version is working. A retry can add a timestamp to the backup name. To restore manually, close KOReader, move the failed plugin directory out of `plugins` and copy the backup there as `bluetoothconfigurator.koplugin`. Bindings live outside that directory.
 
 ## Development
 
-From this repository root, run `luajit tests/check.lua`. Set `KOREADER_BASE` to a directory containing `ffi/sha2.lua` for the extra checksum test. Build a ZIP with `./scripts/build-release.sh`. Keep the generated versioned filename when attaching it to a release tagged `vX.Y.Z`.
+From this repository root on Linux or macOS, run `luajit tests/check.lua`. Tests include menu interactions, simulated Android input and interrupted installations in temporary directories. Set `KOREADER_BASE` to a directory containing `ffi/sha2.lua` for the extra checksum test. Build a ZIP with `./scripts/build-release.sh`. Keep the generated versioned filename when attaching it to a release tagged `vX.Y.Z`.
 
 For an offline update test in an isolated emulator, run `python3 tests/update_fixture.py <release.zip> <empty-dir>`. Install the generated test plugin in the emulator and copy `fixture.zip` to `/sdcard/fixture.zip`. Use **Check for Updates**, confirm installation, restart, and compare the resulting plugin files with the release ZIP. The fixture replaces only the test installation's version and HTTP transport. Never distribute it. To test rejection, change the fixture ZIP after generating the test plugin.
 

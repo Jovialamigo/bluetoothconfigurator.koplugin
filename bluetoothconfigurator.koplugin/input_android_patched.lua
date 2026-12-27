@@ -5,7 +5,7 @@ local bit = require("bit")
 local C = ffi.C
 local android = require("android")
 local M = {}
-local input = { supports_input_debug = true }
+local input = { supports_input_debug = true, held = {} }
 local emit, virtual_key
 local function wake(slot, timestamp)
     emit(C.EV_KEY, virtual_key, slot or 0, nil, timestamp)
@@ -52,6 +52,9 @@ local function getDeviceInfo(device_id)
                 keyboard_type = tonumber(jni:callIntMethod(device, "getKeyboardType", "()I")),
                 is_virtual = jni:callBooleanMethod(device, "isVirtual", "()Z"),
             }
+            if (tonumber(android.app.activity.sdkVersion) or 0) >= 29 then
+                result.is_external = jni:callBooleanMethod(device, "isExternal", "()Z")
+            end
             if name ~= nil then jni.env[0].DeleteLocalRef(jni.env, name) end
             if descriptor ~= nil then jni.env[0].DeleteLocalRef(jni.env, descriptor) end
             jni.env[0].DeleteLocalRef(jni.env, device)
@@ -115,11 +118,31 @@ local axes = {
     { 11, 12, 901, 902 }, { 14, 13, 903, 904 },
     { 17, 23, nil, 104 }, { 18, 22, nil, 105 },
 }
-local states = {}
+local states, triggers = {}, {}
 
-function M.reset()
-    states, deviceInfoCache = {}, {}
-    input.held = nil
+function M.reset(id)
+    if id then
+        states[id], triggers[id], deviceInfoCache[id], input.held[id] = nil, nil, nil, nil
+    else
+        states, triggers, deviceInfoCache, input.held = {}, {}, {}, {}
+    end
+end
+
+-- Some controllers deliver L2/R2 both as analog motion and as a key.
+-- Emit only the first down edge and wait for both sources to release.
+local function triggerEdge(id, code, source, pressed)
+    if code ~= 104 and code ~= 105 then return true end
+    local device = triggers[id] or {}
+    triggers[id] = device
+    local active = device[code] or {}
+    local was_down = next(active) ~= nil
+    active[source] = pressed or nil
+    local is_down = next(active) ~= nil
+    device[code] = is_down and active or nil
+    if not is_down and input.held[id] and input.held[id].code == code then
+        input.held[id] = nil
+    end
+    return is_down and not was_down
 end
 
 -- A joystick can remain silent until release. Check the live device, not
@@ -144,7 +167,7 @@ end
 -- A fresh token on every press invalidates earlier timers, even if the
 -- same button is released and pressed again between two UI frames.
 local function press(slot, id, code, axis, timestamp)
-    input.held = { slot = slot, id = id, code = code, axis = axis }
+    input.held[id] = { slot = slot, id = id, code = code, axis = axis }
     wake(slot, timestamp)
 end
 
@@ -160,14 +183,14 @@ local function motion(event)
     if bit.band(source, 0x01000010) ~= 0x01000010 and bit.band(source, 0x401) ~= 0x401 then
         return false
     end
+    local id = nativeNumber("AInputEvent_getDeviceId", event, -1)
     if input.debug_callback then
+        states[id], triggers[id], input.held[id] = nil, nil, nil
         debugMotionEvent(event)
         return true
     end
-    local id = nativeNumber("AInputEvent_getDeviceId", event, -1)
     if android.lib.AMotionEvent_getAction(event) == C.AMOTION_EVENT_ACTION_CANCEL then
-        states[id] = nil
-        if input.held and input.held.id == id and input.held.axis then input.held = nil end
+        M.reset(id)
         return true
     end
     local down = states[id] or {}
@@ -182,9 +205,14 @@ local function motion(event)
         if value >= threshold then code = spec[4]
         elseif value <= -threshold then code = spec[3] end
         if code ~= down[i] then
-            if input.held and input.held.id == id and input.held.axis == i then input.held = nil end
+            local held = input.held[id]
+            if down[i] == 104 or down[i] == 105 then
+                triggerEdge(id, down[i], "axis", false)
+            elseif held and held.axis == i then
+                input.held[id] = nil
+            end
             down[i] = code
-            if code then
+            if code and triggerEdge(id, code, "axis", true) then
                 local info = getDeviceInfo(id)
                 if capturing then
                     if input.capture_callback then capture(code, info) end
@@ -203,10 +231,11 @@ local function key(event)
     local action = tonumber(android.lib.AKeyEvent_getAction(event))
     local id = nativeNumber("AInputEvent_getDeviceId", event, -1)
     local repeats = nativeNumber("AKeyEvent_getRepeatCount", event, 0)
-    local held = input.held
-    if action ~= C.AKEY_EVENT_ACTION_DOWN and held and not held.axis
-        and held.id == id and held.code == code then
-        input.held = nil
+    local held = input.held[id]
+    local pressed = action == C.AKEY_EVENT_ACTION_DOWN
+    local edge = triggerEdge(id, code, "key", pressed)
+    if not pressed and code ~= 104 and code ~= 105 and held and not held.axis and held.code == code then
+        input.held[id] = nil
     end
     if input.debug_callback then
         emitDebug{
@@ -218,12 +247,12 @@ local function key(event)
         return true
     end
     if input.capture_callback and action == C.AKEY_EVENT_ACTION_DOWN then
-        if repeats == 0 and code > 0 then capture(code, getDeviceInfo(id)) end
+        if edge and repeats == 0 and code > 0 then capture(code, getDeviceInfo(id)) end
         return true
     end
     local slot = input.lookup and input.lookup(code, getDeviceInfo(id))
     if not slot then return false end
-    if action == C.AKEY_EVENT_ACTION_DOWN and repeats == 0 then
+    if pressed and edge and repeats == 0 then
         press(slot, id, code, nil, android.lib.AKeyEvent_getEventTime(event))
     end
     return true

@@ -73,18 +73,11 @@ local function query()
     return result or { error = reason }
 end
 
-local function write(path, bytes)
-    local file = io.open(path, "wb")
-    if not file then return false end
-    local ok = file:write(bytes)
-    return file:close() and ok
-end
-
 local function download(update, path)
     local bytes, err = require("bt_http").get(update.url, Release.limit, version)
     if not bytes then return { error = err } end
     if not Release.verify(bytes, update.digest) then return { error = "SHA-256 mismatch" } end
-    if not write(path, bytes) then return { error = "Could not save ZIP" } end
+    if not Release.write(path, bytes) then return { error = "Could not save ZIP" } end
     return { saved = true }
 end
 
@@ -101,20 +94,28 @@ local function install(update, path)
     if not ok or not files then return nil, err or "Invalid ZIP" end
     local stage = cache .. "/stage-" .. os.time()
     local backup = cache .. "/backup-" .. version
-    if lfs.attributes(backup) then return nil, "Existing backup at " .. backup end
+    if lfs.attributes(backup) then backup = backup .. "-" .. os.time() end
     if not lfs.mkdir(stage) then return nil, "Cannot create staging directory" end
     local function clean()
         for name in pairs(files) do os.remove(stage .. "/" .. name) end
+        os.remove(stage .. "/recovery")
+        local snapshot = stage .. "/previous"
+        if lfs.attributes(snapshot, "mode") == "directory" then
+            for name in lfs.dir(snapshot) do
+                if name:match("%.lua$") then os.remove(snapshot .. "/" .. name) end
+            end
+            lfs.rmdir(snapshot)
+        end
         lfs.rmdir(stage)
     end
     for name, content in pairs(files) do
-        if not write(stage .. "/" .. name, content) then
+        if not Release.write(stage .. "/" .. name, content) then
             clean()
             return nil, "Cannot write plugin files"
         end
     end
-    local installed, reason = Release.replace(dir, stage, backup)
-    if not installed then clean() end
+    local installed, reason = Release.replace(dir, stage, backup, files, lfs)
+    clean()
     return installed, reason
 end
 

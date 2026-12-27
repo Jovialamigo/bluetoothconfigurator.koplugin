@@ -1,0 +1,110 @@
+-- Exercise the plugin's actual menu callbacks. Dispatcher numeric actions write
+-- to the shared table only when the separate SpinWidget is confirmed.
+return function(test)
+    local plugin = require("main")
+    local ui = require("ui/uimanager")
+    local device = require("device")
+    local dispatcher = require("dispatcher")
+    local instance = setmetatable({ ui = { document = {} }, _bindings_by_context = {} }, { __index = plugin })
+    local buttons
+    function ui:show(w) table.insert(self._window_stack, { widget = w }) end
+    function ui:getNthTopWidget() return self._window_stack[#self._window_stack].widget end
+    function ui:close(w)
+        assert(table.remove(self._window_stack).widget == w)
+    end
+    function ui:scheduleIn() end
+    local function new(_, t)
+        t.getSize = function() return { h = 100 } end
+        t.updateItems = function() end
+        if t.buttons then buttons = t.buttons end
+        return t
+    end
+    for _, name in ipairs{ "titlebar", "buttontable", "container/centercontainer", "container/framecontainer",
+        "container/movablecontainer", "container/scrollablecontainer", "verticalgroup", "infomessage", "menu" } do
+        package.loaded["ui/widget/" .. name] = { new = new }
+    end
+    require("ui/widget/container/inputcontainer").new = new
+    package.loaded["ui/gesturerange"] = { new = new }
+    package.loaded["ui/geometry"] = { new = new }
+    package.loaded["ui/size"] = { border = { window = 1 }, padding = { button = 1 }, line = { medium = 1 }, radius = { window = 0 } }
+    package.loaded["ffi/blitbuffer"] = {}
+    package.loaded.gettext = function(v) return v end
+    package.loaded.util = { stringLower = string.lower }
+    device.screen = { getWidth = function() return 1200 end, getHeight = function() return 1600 end }
+    function dispatcher:menuTextFunc() return "action" end
+    function dispatcher:addSubMenu(caller, menu, location, settings)
+        local k = "increase_frontlight"
+        local item = {
+            checked_func = function() return location[settings][k] ~= nil end,
+            callback = function(menu_instance)
+                ui:show{ callback = function(spin)
+                    local actions = location[settings]
+                    actions[k] = spin.value
+                    if actions.page_jmp then actions.settings = { order = { "page_jmp", k } } end
+                    caller.updated = true
+                    menu_instance:updateItems()
+                end }
+            end,
+            hold_callback = function(menu_instance)
+                location[settings][k] = nil
+                caller.updated = true
+                menu_instance:updateItems()
+            end,
+        }
+        menu[1] = { text = "Nothing" }
+        menu[2] = { text = "Screen", sub_item_table = {item} }
+    end
+    local function picker(actions)
+        ui._window_stack = {}
+        local store = require("luasettings"):open()
+        store.bindings_reader = {{ keycode = 19, actions = actions }}
+        instance:showSettings()
+        buttons[2][2].callback()
+        local menu = ui:getNthTopWidget()
+        return menu, store.bindings_reader[1], menu.item_table[4].sub_item_table[1], menu.item_table[3].sub_item_table[1]
+    end
+    local function confirm(value)
+        local spin = ui:getNthTopWidget()
+        spin.value = value
+        spin.callback(spin)
+        ui:close(spin)
+    end
+    test("confirming brightness replaces a page action even when the value is unchanged", function()
+        for _, old in ipairs{ { page_jmp = 1 }, { page_jmp = 1, increase_frontlight = 3 } } do
+            local menu, row, brightness = picker(old)
+            menu:onMenuSelect(brightness)
+            confirm(3)
+            menu:onClose()
+            assert(row.actions.increase_frontlight == 3 and not row.actions.page_jmp)
+            assert(not (row.actions.settings and row.actions.settings.order))
+        end
+    end)
+    test("cancelling a number dialog leaves the selection unchanged", function()
+        local menu, row, brightness = picker{ page_jmp = -1 }
+        menu:onMenuSelect(brightness)
+        ui:close(ui:getNthTopWidget())
+        menu:onClose()
+        assert(row.actions.page_jmp == -1 and not row.actions.increase_frontlight)
+    end)
+    test("adding and removing common actions preserves execution order", function()
+        local menu, row, _, page = picker{
+            night_mode = true, toggle_bookmark = true, settings = { order = {"night_mode", "toggle_bookmark"} },
+        }
+        menu:onMenuHold(page)
+        assert(table.concat(row.actions.settings.order, ",") == "night_mode,toggle_bookmark,page_jmp")
+        menu:onMenuHold(page)
+        assert(not row.actions.page_jmp and #row.actions.settings.order == 2)
+    end)
+    test("tapping a common shortcut keeps only the chosen action", function()
+        local menu, row, _, page = picker{ page_jmp = 1, night_mode = true }
+        menu:onMenuSelect(page)
+        assert(row.actions.page_jmp == 1 and not row.actions.night_mode)
+    end)
+    test("holding an unselected numeric action adds it to the set", function()
+        local menu, row, brightness = picker{ page_jmp = 1 }
+        menu:onMenuHold(brightness)
+        confirm(3)
+        menu:onClose()
+        assert(row.actions.page_jmp == 1 and row.actions.increase_frontlight == 3)
+    end)
+end

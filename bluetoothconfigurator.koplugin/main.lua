@@ -358,6 +358,7 @@ local function loadBindings(context)
         local changed = false
         for _, b in ipairs(saved) do
             changed = normalizeBinding(b) or changed
+            Bindings.repairOrder(b.actions)
         end
         if changed then
             saveBindings(context, saved)
@@ -388,7 +389,7 @@ local function applyBindings(plugin)
     if not isPluginContextActive(plugin) then return end
     local bridge = Device.input.input.bt_configurator
     if not bridge then return end
-    bridge.held = nil
+    bridge.held = {}
     local context = plugin._active_context
     bridge.lookup = Bindings.index(plugin._bindings_by_context[context] or {})
     Device.input.event_map_adapter[ACTION] = function(ev)
@@ -408,9 +409,9 @@ local function brightnessDirection(actions)
 end
 
 local function repeatBrightness(bridge, held, context)
-    if bridge.held ~= held then return end
+    if bridge.held[held.id] ~= held then return end
     if not bridge.canRepeat(held.id) then
-        require("input_android_patched").reset()
+        require("input_android_patched").reset(held.id)
         return
     end
     -- Only a delivered event may schedule the next tick. A modal stops the chain.
@@ -422,17 +423,20 @@ function BluetoothTurner:onBluetoothControllerAction(context, slot, repeating)
     local binding = self._bindings_by_context[context][slot]
     if not binding then return end
     local bridge = Device.input.input.bt_configurator
-    local held = bridge and bridge.held
     local direction = brightnessDirection(binding.actions)
-    if repeating and (repeating ~= held or not direction) then return end
+    if repeating and (not direction or not bridge or bridge.held[repeating.id] ~= repeating) then return end
     local power = direction and Device:getPowerDevice()
     local before = power and power:frontlightIntensity()
     executeBinding(binding)
-    if power and held and held == bridge.held and held.slot == slot and (repeating or not held.started) then
+    if power and bridge then
         local level = power:frontlightIntensity()
         if level ~= before and ((direction > 0 and level < power.fl_max) or (direction < 0 and level > 0)) then
-            held.started = true
-            UIManager:scheduleIn(repeating and 0.18 or 0.45, repeatBrightness, bridge, held, context)
+            for _, held in pairs(bridge.held) do
+                if held.slot == slot and (held == repeating or not held.started) then
+                    held.started = true
+                    UIManager:scheduleIn(repeating and 0.18 or 0.45, repeatBrightness, bridge, held, context)
+                end
+            end
         end
     end
     return true
@@ -623,6 +627,7 @@ function BluetoothTurner:showInputDiagnostics()
         if not active then return end
         active = false
         input.debug_callback = nil
+        require("input_android_patched").reset()
         if viewer then UIManager:close(viewer) end
         if return_to_settings then self:showInfoPanel() end
     end
@@ -641,7 +646,7 @@ function BluetoothTurner:showInputDiagnostics()
     end
 
     local action_names = { [0] = "DOWN", [1] = "UP", [2] = "MOVE", [3] = "CANCEL" }
-    input.held = nil
+    require("input_android_patched").reset()
     input.debug_callback = function(event)
         if event.device_info then
             devices[event.device_info.id or event.device_id or -1] = event.device_info
@@ -724,6 +729,7 @@ function BluetoothTurner:showInputDiagnostics()
         if active then
             active = false
             input.debug_callback = nil
+            require("input_android_patched").reset()
         end
         return textViewerOnClose(self_viewer)
     end
@@ -908,7 +914,12 @@ function BluetoothTurner:showSettings()
         binding.actions = binding.actions or legacyActionToDispatcher(binding.action)
         binding.action = nil
         local picker_binding = { actions = copyTable(binding.actions) }
-        local actions_before_select = nil
+        local function saveSelection()
+            Bindings.repairOrder(picker_binding.actions)
+            binding.actions = copyTable(picker_binding.actions)
+            saveCurrentBindings()
+            applyBindings(self)
+        end
 
         local item_table = {}
         dispatcher:addSubMenu(picker_state, item_table, picker_binding, "actions")
@@ -945,6 +956,7 @@ function BluetoothTurner:showSettings()
         local function makeCommonActionItem(common)
             return {
                 text = common.text,
+                bt_common = true,
                 checked_func = function()
                     return containsActions(picker_binding.actions, common.actions)
                 end,
@@ -954,19 +966,14 @@ function BluetoothTurner:showSettings()
                     if touchmenu_instance then touchmenu_instance:updateItems() end
                 end,
                 hold_callback = function(touchmenu_instance)
-                    local actions = actions_before_select or picker_binding.actions or {}
-                    picker_binding.actions = copyTable(actions)
+                    local actions = picker_binding.actions
                     if containsActions(actions, common.actions) then
-                        removeActions(picker_binding.actions, common.actions)
+                        removeActions(actions, common.actions)
                     else
                         for k, v in pairs(common.actions) do
-                            picker_binding.actions[k] = v
+                            Bindings.addAction(actions, k, v)
                         end
                     end
-                    binding.actions = copyTable(picker_binding.actions)
-                    saveCurrentBindings()
-                    applyBindings(self)
-                    actions_before_select = nil
                     picker_state.updated = true
                     if touchmenu_instance then touchmenu_instance:updateItems() end
                 end,
@@ -1084,56 +1091,58 @@ function BluetoothTurner:showSettings()
                 return true
             end
             if item.callback then
-                -- Dispatcher's own menus (Hotkeys/Gestures/Profiles) build a set
-                -- of actions and require manually backing out to confirm. This
-                -- plugin fires one action per button press, so a tap replaces
-                -- whatever was previously bound (long-press adds instead, see
-                -- onMenuHold below) and closes/saves as soon as a plain
-                -- toggle/selection is made. If the callback opened its own
-                -- dialog instead (e.g. a numeric value picker for "Turn
-                -- pages"), the window stack grows -- leave this menu open
-                -- underneath so the user can still back out after finishing there.
-                if not item.keep_menu_open then
-                    actions_before_select = copyTable(picker_binding.actions)
+                if item.keep_menu_open then
+                    item.callback(self_menu)
+                    self_menu:updateItems()
+                    return true
                 end
-                local stack_depth_before = #UIManager._window_stack
-                item.callback(self_menu)
-                if not item.keep_menu_open and item.key and #UIManager._window_stack == stack_depth_before then
-                    if picker_binding.actions[item.key] == nil
-                            and actions_before_select
-                            and actions_before_select[item.key] ~= nil then
-                        picker_binding.actions[item.key] = actions_before_select[item.key]
+                -- Dispatcher calls updateItems on confirmation, including when
+                -- the number picker completes after onMenuSelect has returned.
+                -- A cancelled dialog never commits its pending replacement.
+                local before = {}
+                for k, v in pairs(picker_binding.actions) do before[k] = v end
+                local committed = false
+                local function replaceSelection()
+                    if committed or item.bt_common or not next(picker_binding.actions) then return end
+                    committed = true
+                    local actions = picker_binding.actions
+                    local key = changedActionKey(before, actions, item.key)
+                    if not key and item.checked_func then
+                        -- Reapplying the same numeric value has no diff. Ask
+                        -- the dispatcher's predicate which action was selected.
+                        for k, v in pairs(actions) do
+                            if k ~= "settings" then
+                                picker_binding.actions = { [k] = v }
+                                if item.checked_func() then key = k; break end
+                            end
+                        end
+                        picker_binding.actions = actions
                     end
+                    if key and actions[key] == nil then actions[key] = before[key] end
+                    keepOnlyAction(actions, key)
                 end
-                if not item.keep_menu_open and #UIManager._window_stack == stack_depth_before then
-                    keepOnlyAction(picker_binding.actions,
-                        changedActionKey(actions_before_select, picker_binding.actions, item.key))
-                end
-                if item.keep_menu_open or #UIManager._window_stack > stack_depth_before then
-                    if item.checked_func or item.keep_menu_open then
-                        self_menu:updateItems()
-                    end
-                else
+                local depth = #UIManager._window_stack
+                item.callback({ updateItems = function()
+                    replaceSelection()
+                    self_menu:updateItems()
+                end })
+                if #UIManager._window_stack == depth then
+                    replaceSelection()
                     self_menu:onClose()
                 end
             end
             return true
         end
         picker.onMenuHold = function(self_menu, item)
-            -- Long-press toggles this action in the current set: remove it if
-            -- selected, add it if not. Tap remains replace-and-close.
             if item.callback and not (item.sub_item_table_func or item.sub_item_table) then
-                local actions = actions_before_select or picker_binding.actions or {}
-                picker_binding.actions = copyTable(actions)
-                if item.hold_callback then
+                -- Numeric hold_callback only removes. Open its value picker
+                -- when adding the action and leave the existing set intact.
+                if item.hold_callback and (not item.checked_func or item.checked_func() or item.bt_common) then
                     item.hold_callback(self_menu)
                 else
                     item.callback(self_menu)
                 end
-                binding.actions = copyTable(picker_binding.actions)
-                saveCurrentBindings()
-                applyBindings(self)
-                actions_before_select = nil
+                saveSelection()
                 picker_state.updated = true
                 self_menu:updateItems()
             end
@@ -1178,11 +1187,7 @@ function BluetoothTurner:showSettings()
         end
         picker.onClose = function(self_menu)
             UIManager:close(picker)
-            if picker_state.updated then
-                binding.actions = copyTable(picker_binding.actions)
-                saveCurrentBindings()
-                applyBindings(self)
-            end
+            if picker_state.updated then saveSelection() end
             UIManager:scheduleIn(0, function()
                 self:showSettings()
             end)
@@ -1209,7 +1214,7 @@ function BluetoothTurner:showSettings()
             end,
         }
         UIManager:show(msg)
-        bridge.held = nil
+        bridge.held = {}
         bridge.capture_callback = function(code, info)
             -- Rebuild widgets only after Android has finished dispatching this event.
             captured = true

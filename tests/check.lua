@@ -12,12 +12,35 @@ end
 
 local keyboard = { keyboard_type = 2, name = "Keyboard", vendor_id = 1, product_id = 2 }
 local second = { keyboard_type = 2, name = "Other", vendor_id = 1, product_id = 2 }
-local pad = { keyboard_type = 1 }
+local pad = { keyboard_type = 1, sources = 0x01000411 }
 test("specific device and controller scopes beat the legacy wildcard", function()
     local lookup = B.index{ B.button(29), B.button(29, pad), B.button(29, keyboard) }
     assert(lookup(29, keyboard) == 3 and lookup(29, pad) == 2)
     assert(lookup(29, second) == 1 and lookup(29, nil) == 1)
     assert(not lookup(30, pad))
+end)
+
+test("built-in keys cannot match external controller bindings", function()
+    local builtin = { keyboard_type = 1, name = "gpio-keys", sources = 0x101, is_external = false }
+    local remote = { keyboard_type = 1, sources = 0x101, is_external = true }
+    local lookup = B.index{ B.button(24, pad) }
+    assert(not lookup(24, builtin))
+    assert(lookup(24, remote) == 1 and lookup(24, pad) == 1)
+    assert(not lookup(24, { keyboard_type = 1, is_virtual = true, sources = 0x401 }))
+    assert(not lookup(24, { keyboard_type = 2, is_external = true, sources = 0x101 }))
+    assert(B.button(24, builtin).scope == "device")
+    assert(B.index{ B.button(24, builtin) }(24, builtin) == 1)
+    assert(B.index{ B.button(24) }(24, builtin) == 1)
+end)
+
+test("common shortcuts keep their insertion order and repair older partial lists", function()
+    local actions = { night_mode = true }
+    B.addAction(actions, "page_jmp", 1)
+    B.addAction(actions, "page_jmp", -1)
+    assert(table.concat(actions.settings.order, ",") == "night_mode,page_jmp")
+    actions.settings.order = {"page_jmp", "removed", "page_jmp"}
+    B.repairOrder(actions)
+    assert(table.concat(actions.settings.order, ",") == "page_jmp,night_mode")
 end)
 
 test("swap retains actions and moves device identity with the key", function()
@@ -105,6 +128,63 @@ test("four separate D-pad taps fire four times, a held axis only once", function
         for _, v in ipairs{ -1, -1, 0 } do wait{ id = 2, source = 0x01000010, [16] = v } end
     end
     assert(#events == 4 and events[4][2] == 19)
+end)
+
+test("trigger axis and key merge in either order without throttling new taps", function()
+    adapter.reset()
+    local br = backend.bt_configurator
+    br.lookup = function(code) return code end
+    for code = 104, 105 do
+        local function axis(id, v)
+            wait{ source = 0x01000010, id = id, [code - 87] = v }
+        end
+        local function key(id, action) wait{ code = code, id = id, action = action } end
+        events = {}
+        axis(3, .9); key(3, 0); axis(3, 0)
+        assert(#events == 1 and events[1][2] == code)
+        key(3, 1)
+        key(3, 0); axis(3, 1); key(3, 1); axis(3, 0)
+        assert(#events == 2)
+        key(3, 0); key(3, 1); key(3, 0); key(3, 1)
+        assert(#events == 4)
+        axis(3, 1); key(4, 0); axis(3, 0); key(4, 1)
+        assert(#events == 6)
+        local captured
+        br.capture_callback = function(c) captured = c end
+        axis(3, 1); key(3, 0); key(3, 1); axis(3, 0)
+        assert(captured == code and #events == 7 and events[7][2] == 0)
+    end
+end)
+
+test("losing a controller resets only its own axis state", function()
+    adapter.reset()
+    local br = backend.bt_configurator
+    br.lookup = function(code) return code end
+    events = {}
+    local function move(id) wait{ id = id, source = 0x01000010, [16] = -1 } end
+    move(1); move(2)
+    local second_hold = br.held[2]
+    adapter.reset(1)
+    assert(not br.held[1] and second_hold and br.held[2] == second_hold)
+    move(1); move(2)
+    assert(#events == 3)
+    adapter.reset()
+end)
+
+test("release during diagnostics leaves the next press usable", function()
+    adapter.reset()
+    local br = backend.bt_configurator
+    local function move(x) wait{ id = 6, source = 0x01000010, [15] = x } end
+    events = {}
+    br.lookup = function(code) return code end
+    move(1)
+    br.debug_callback = function() end
+    move(0)
+    br.debug_callback = nil
+    events = {}
+    move(1)
+    assert(#events == 1 and events[1][2] == 22)
+    adapter.reset()
 end)
 
 test("Go 7 brightness writes retain focus, replace the toast and restore the stock setter", function()
@@ -278,6 +358,10 @@ test("brightness holds repeat through the UI until release, cancel, limit or foc
     send{ id = 1, code = 103 }; send{ id = 1, code = 103, repeats = 1 }
     send{ id = 1, code = 96 }
     assert(turns == 2 and #timers == 0)
+    axis(-1)
+    send{ id = 7, code = 103 }; send{ id = 7, code = 103, action = 1 }
+    tick(.45); axis(0); tick(.18)
+    assert(turns == 3 and power.level == 65 and #timers == 0)
     power.level = 96
     axis(-1); tick(.45); axis(0)
     assert(power.level == 100 and #timers == 0)
@@ -288,6 +372,8 @@ test("brightness holds repeat through the UI until release, cancel, limit or foc
     axis(1); instance:onCloseDocument(); tick(.45)
     assert(power.level == 85 and #timers == 0)
 end)
+
+require("tests.picker")(test)
 
 test("version comparison and release selection", function()
     assert(R.newer("v2.10.0", "2.9.9") and R.newer("v2.2.7", "2.2.7") == false)
@@ -335,15 +421,7 @@ test("release validation rejects links, traversal, duplicates and mismatched ver
     end
     assert(not R.readArchive(archive{ path = R.directory .. "/other.lua", mode = "link", size = 1 }, meta.version))
 end)
-test("a failed installation renames the backup back into place", function()
-    local locations = { old = "v1", staged = "v2" }
-    local ok = R.replace("old", "staged", "backup", function(a, b)
-        if a == "staged" then return false end
-        locations[b], locations[a] = locations[a], nil
-        return true
-    end)
-    assert(not ok and locations.old == "v1" and not locations.backup)
-end)
+require("tests.install")(test)
 if os.getenv("KOREADER_BASE") then
     package.path = os.getenv("KOREADER_BASE") .. "/?.lua;" .. package.path
     test("SHA-256 of a changed ZIP fails verification", function()
