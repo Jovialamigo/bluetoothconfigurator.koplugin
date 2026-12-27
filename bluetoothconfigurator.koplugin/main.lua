@@ -1377,6 +1377,15 @@ function BluetoothTurner:showSettings(edit_context, position)
         }
     end
 
+    if edit_context == "filemanager" then
+        buttons[#buttons + 1] = {{
+            text = "File navigation · Menu bindings",
+            callback = function()
+                UIManager:close(dialog)
+                self:showSettings("menu", {1, 2})
+            end,
+        }}
+    end
     if context_cfg.navigation then
         buttons[#buttons + 1] = {{
             text = "Reset " .. context_cfg.label .. " bindings",

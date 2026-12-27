@@ -63,6 +63,13 @@ local function current(ui)
             if top.bt_action_picker then return top, "dialogs", "picker" end
             local dialog = Dialogs.kind(top)
             if dialog then return top, "dialogs", dialog end
+            -- FileManager owns a nested FileChooser. Never navigate a path
+            -- picker, the previous book or a chooser hidden behind a modal.
+            local files = top.file_chooser
+            if files and files.ui == top and files.name == "filemanager" and files.layout
+                and files.item_table and files.selected and files.moveFocusTo and files.onMenuSelect then
+                return files, "files"
+            end
             local menu = top
             if not isMenu(menu) then
                 menu = top[1]
@@ -102,6 +109,93 @@ local function focus(menu, row)
     if row and menu:moveFocusTo(row.x, row.y, menu.FORCED_FOCUS) then
         focused[menu] = row.widget
     end
+end
+
+-- CoverBrowser's native focus is a one-pixel underline. Draw a border
+-- inside the focused cell without resizing it or changing any widget class.
+local function focusFile(menu, cell)
+    if not cell then return end
+    local item = cell.widget
+    if item.paintTo and not item.bt_file_border then
+        local paint = item.paintTo
+        item.bt_file_border = true
+        function item:paintTo(bb, x, y)
+            paint(self, bb, x, y)
+            local d = self.dimen
+            if focused[self.menu] == self and d and d.w and d.h and bb.paintBorder then
+                bb:paintBorder(x, y, d.w, d.h, math.max(2, math.floor(d.w / 300)))
+            end
+        end
+    end
+    focus(menu, cell)
+end
+
+local function fileRows(menu)
+    local result, selected, columns = {}, nil, 1
+    for y, line in ipairs(menu.layout) do
+        for x, widget in ipairs(line) do
+            local entry = widget.entry
+            if widget.menu == menu and entry and entry.path then
+                local row = result[#result]
+                if not row or row[1].y ~= y then
+                    row = {}
+                    result[#result + 1] = row
+                end
+                row[#row + 1] = { widget = widget, x = x, y = y }
+                columns = math.max(columns, #row)
+                if focused[menu] == widget and menu.selected.y == y and menu.selected.x == x then
+                    selected = { row = #result, col = #row }
+                end
+            end
+        end
+    end
+    return result, selected, columns
+end
+
+local function fileStart(lines, step, col)
+    local row = lines[step > 0 and 1 or #lines]
+    if not row then return end
+    if col then return row[math.min(col, #row)] end
+    if step < 0 then return row[#row] end
+    -- B already goes up. Start on an actual folder or book when possible.
+    if row[1].widget.entry.is_go_up then
+        return row[2] or (lines[2] and lines[2][1]) or row[1]
+    end
+    return row[1]
+end
+
+local function navigateFiles(menu, action, code)
+    if action == "back" then return menu:onFolderUp() end
+    if action == "close" then return menu.ui.menu:onShowMenu() end
+    local lines, pos, columns = fileRows(menu)
+    if action == "select" then
+        if not pos then return focusFile(menu, fileStart(lines, 1)) end
+        return menu:onMenuSelect(lines[pos.row][pos.col].widget.entry)
+    end
+    local step = (action == "previous" or action == "previous_page") and -1 or 1
+    local col
+    if action == "previous" or action == "next" then
+        if not pos then return focusFile(menu, fileStart(lines, step)) end
+        col = pos.col
+        local row = lines[pos.row + step]
+        if row then return focusFile(menu, row[math.min(col, #row)]) end
+    elseif action == "previous_page" or action == "next_page" then
+        -- In a cover grid, D-pad left/right move by cell. Shoulders
+        -- always turn a page, including on a short final page.
+        if (code == 21 or code == 22) and (columns > 1 or (menu.nb_cols or 1) > 1) then
+            if not pos then return focusFile(menu, fileStart(lines, step)) end
+            local row = lines[pos.row]
+            local next_cell = row[pos.col + step]
+            local adjacent = lines[pos.row + step]
+            if not next_cell and adjacent then next_cell = adjacent[step > 0 and 1 or #adjacent] end
+            if next_cell then return focusFile(menu, next_cell) end
+        end
+    else
+        return
+    end
+    if (menu.page_num or 1) <= 1 then return end
+    if step > 0 then menu:onNextPage() else menu:onPrevPage() end
+    focusFile(menu, fileStart(fileRows(menu), step, col))
 end
 
 local function page(menu, step)
@@ -170,6 +264,7 @@ function M.router(ui, base, menus, toc, plugins, dialogs, keyLabel)
     local profiles = { menu = menus, toc = toc, plugins = plugins or {}, dialogs = dialogs or {} }
     local index = {}
     for kind, rows_for_kind in pairs(profiles) do index[kind] = Bindings.index(rows_for_kind) end
+    profiles.files, index.files = profiles.menu, index.menu
     local function confirmLabel(info)
         for i, binding in ipairs(profiles.dialogs) do
             local code = binding.keycode
@@ -182,17 +277,27 @@ function M.router(ui, base, menus, toc, plugins, dialogs, keyLabel)
     return function(code, info)
         local menu, kind, dialog = current(ui)
         if not menu then return base(code, info) end
+        if kind == "files" then
+            -- Files bindings (including Nothing) take priority over Menu defaults.
+            local explicit = base(code, info)
+            if explicit then return explicit end
+        end
         local slot = index[kind](code, info)
         if not slot then return end
         local action = profiles[kind][slot].actions.navigation
         local picker_items = dialog == "picker" and menu.item_table
+        local file_layout = kind == "files" and menu.layout
         -- Run only on a press, outside the native input pump. A second press
         -- queued before Close must never land in the book or a new dialog.
         return function()
             ui:nextTick(function()
                 local target, profile, subtype = current(ui)
                 if not action or target ~= menu or profile ~= kind or subtype ~= dialog then return end
-                if dialog == "picker" then
+                if kind == "files" then
+                    if menu.layout ~= file_layout then return end
+                    local ok, err = pcall(navigateFiles, menu, action, code)
+                    if not ok then require("logger").warn("File navigation failed:", err) end
+                elseif dialog == "picker" then
                     if menu.item_table ~= picker_items then return end
                     local ok, err = pcall(navigate, menu, dialog, action)
                     if not ok then require("logger").warn("Action picker navigation failed:", err) end

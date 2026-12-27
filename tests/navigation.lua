@@ -151,6 +151,65 @@ return function(test, bridge, wait)
         ui:run()
         assert(#panel.actions == 10)
     end)
+    local function browser(grid, custom)
+        local m, ui = fixture(false)
+        local fm = {file_chooser=m, menu={}}
+        function fm.menu:onShowMenu() self.opened = true end
+        m.name, m.ui, m.path_items = "filemanager", fm, {}
+        ui.stack = {fm}
+        function m:onFolderUp() self.up = true end
+        function m:rebuild(page)
+            self.page = page
+            self.layout = {{{}}} -- title bar
+            local entries = page == 1 and {"..", "A", "B", "C", "D"} or {"E", "F"}
+            self.item_table = {}
+            for i, name in ipairs(entries) do
+                local entry = {path=name, is_go_up=name==".."}
+                self.item_table[i] = entry
+                if not grid or i % 2 == 1 then self.layout[#self.layout + 1] = {} end
+                table.insert(self.layout[#self.layout], {menu=self, entry=entry})
+            end
+        end
+        m:rebuild(1)
+        local lookup = Nav.router(ui, require("bt_bindings").index(custom or {}),
+            Nav.context("menu").default_bindings, {}, {}, Nav.context("dialogs").default_bindings)
+        local function press(...)
+            for _, code in ipairs{...} do lookup(code,pad)(); ui:run() end
+        end
+        return m, ui, lookup, press
+    end
+    test("Files with no overrides navigates the root list, opens the focused entry and never closes KOReader", function()
+        local m, _, lookup, press = browser()
+        assert(not lookup(20, {keyboard_type=2}))
+        press(96); assert(not m.chosen and m.selected.y == 3)
+        press(20,96); assert(m.chosen.path == "B")
+        press(103,96); assert(m.page == 2 and m.chosen.path == "E")
+        press(21,96); assert(m.page == 1 and m.chosen.path == "D")
+        press(97,100); assert(m.up and m.ui.menu.opened and not m.closed)
+    end)
+    test("Files respects explicit assignments and rejects a replaced view or a covered file list", function()
+        local m, ui, lookup, press = browser(false, {{keycode=22,scope="controllers",actions={}}})
+        assert(lookup(22,pad) == 1)
+        press(20)
+        local choose = lookup(96,pad)
+        m:rebuild(1)
+        choose(); ui:run(); assert(not m.chosen)
+        press(20)
+        lookup(96,pad)()
+        ui.stack[2] = {}
+        ui:run()
+        assert(not m.chosen and not lookup(96,pad))
+        ui.stack = {m}
+        assert(not lookup(20,pad))
+    end)
+    test("cover grid uses both columns, handles short rows and keeps shoulders for paging", function()
+        local m, _, _, press = browser(true)
+        press(20,20,96); assert(m.chosen.path == "C")
+        press(21,96); assert(m.chosen.path == "B")
+        press(22,20,96); assert(m.chosen.path == "D")
+        press(103,96); assert(m.page == 2 and m.chosen.path == "E")
+        press(22,96); assert(m.chosen.path == "F")
+    end)
     test("the Android pump queues one menu action per key or axis press and cancels holds", function()
         local m, ui, lookup = fixture(true)
         local previous = bridge.lookup

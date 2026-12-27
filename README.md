@@ -4,6 +4,7 @@ This is [Jovialamigo’s fork](https://github.com/Jovialamigo/bluetoothconfigura
 
 ### Changes in the fork
 
+- Version 2.4.2 adds navigation in the file browser. Explicit Files bindings take priority over the shared Menu controls.
 - Version 2.4.1 adds gamepad controls to the configurator, including binding edits, action selection and the input report. It uses the existing **Dialogs** profile.
 - Version 2.4.0 adds a **Dialogs** tab. Standard KOReader dialogs in other plugins work without changes to those plugins.
 - Version 2.3.1 adds the **Plugins** tab for windows that support gamepad navigation, including the gamepad build of Story Guide. This profile is independent of the KOReader menu.
@@ -83,6 +84,12 @@ To add a binding, press ↑ then ← from a newly opened window to highlight **+
 Selecting the trash icon with the gamepad asks for confirmation. Choose **Remove** with → and A, then press X on the same controller within five seconds. Press B to cancel. Touching the trash icon still removes a binding immediately.
 
 Changes to **Dialogs** take effect as soon as the settings window is rebuilt. If you remove a control that you need, use touch to edit the binding or reset the tab.
+
+## File browser
+
+The main file browser uses **Menu** navigation for buttons without a **Files** assignment. An empty Files tab now inherits navigation automatically. Assign an action or **Nothing** in Files to override an individual key. The **File navigation · Menu bindings** shortcut opens the shared profile.
+
+Use ↑ and ↓ to highlight books or folders. The first ↓ skips the parent shortcut when possible. A opens the highlighted item. With no highlight, A only focuses an item. B goes up one folder, respecting the home folder lock. Y opens the main menu. L1 and R1 change pages. In list view ← and → also page through the directory. In a cover grid, ← and → move between covers. These controls apply to the foreground file browser only.
 
 ## Menu and table of contents
 
