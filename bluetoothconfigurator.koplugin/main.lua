@@ -199,6 +199,7 @@ local CONTEXTS = {
     menu = Navigation.context("menu"),
     toc = Navigation.context("toc"),
     plugins = Navigation.context("plugins"),
+    dialogs = Navigation.context("dialogs"),
     reader = {
         label = "Reader",
         setting = "bt_configurator_bindings_reader",
@@ -388,6 +389,26 @@ local function isPluginContextActive(plugin)
         or plugin._active_context == BluetoothTurner._runtime_context
 end
 
+local KEY_NAMES = {
+    [19]  = "D-Pad Up",   [20]  = "D-Pad Down", [21] = "D-Pad Left",
+    [22]  = "D-Pad Right",[23]  = "D-Pad Center",
+    [85]  = "Play/Pause", [86]  = "Pause",       [87] = "Next Track",
+    [88]  = "Prev Track", [89]  = "Rewind",       [90] = "Fast Fwd",
+    [91]  = "Mute",       [92]  = "Page Up",      [93] = "Page Down",
+    [96]  = "Button A",   [97]  = "Button B",     [99] = "Button X",
+    [100] = "Button Y",   [102] = "L1",           [103] = "R1",
+    [104] = "L2", [105] = "R2", [106] = "L3", [107] = "R3",
+    [108] = "Start", [109] = "Select", [110] = "Mode",
+    [901] = "Right stick left", [902] = "Right stick right",
+    [903] = "Right stick up", [904] = "Right stick down",
+}
+
+local function keycodeLabel(code)
+    if not code then return "Tap to set..." end
+    local name = KEY_NAMES[code]
+    return name and (name .. " (" .. code .. ")") or ("Key " .. code)
+end
+
 -- Route a private event through the normal widget tree in both contexts.
 -- Modal windows retain focus. No UIManager method or hardware key is replaced.
 local function applyBindings(plugin)
@@ -397,7 +418,8 @@ local function applyBindings(plugin)
     bridge.held = {}
     local context = plugin._active_context
     local base = Bindings.index(plugin._bindings_by_context[context] or {})
-    bridge.lookup = Navigation.router(UIManager, base, loadBindings("menu"), loadBindings("toc"), loadBindings("plugins"))
+    bridge.lookup = Navigation.router(UIManager, base, loadBindings("menu"), loadBindings("toc"),
+        loadBindings("plugins"), loadBindings("dialogs"), keycodeLabel)
     Device.input.event_map_adapter[ACTION] = function(ev)
         if ev.value > 0 then return Event:new(ACTION, context, ev.value) end
     end
@@ -446,26 +468,6 @@ function BluetoothTurner:onBluetoothControllerAction(context, slot, repeating)
         end
     end
     return true
-end
-
-local KEY_NAMES = {
-    [19]  = "D-Pad Up",   [20]  = "D-Pad Down", [21] = "D-Pad Left",
-    [22]  = "D-Pad Right",[23]  = "D-Pad Center",
-    [85]  = "Play/Pause", [86]  = "Pause",       [87] = "Next Track",
-    [88]  = "Prev Track", [89]  = "Rewind",       [90] = "Fast Fwd",
-    [91]  = "Mute",       [92]  = "Page Up",      [93] = "Page Down",
-    [96]  = "Button A",   [97]  = "Button B",     [99] = "Button X",
-    [100] = "Button Y",   [102] = "L1",           [103] = "R1",
-    [104] = "L2", [105] = "R2", [106] = "L3", [107] = "R3",
-    [108] = "Start", [109] = "Select", [110] = "Mode",
-    [901] = "Right stick left", [902] = "Right stick right",
-    [903] = "Right stick up", [904] = "Right stick down",
-}
-
-local function keycodeLabel(code)
-    if not code then return "Tap to set..." end
-    local name = KEY_NAMES[code]
-    return name and (name .. " (" .. code .. ")") or ("Key " .. code)
 end
 
 -- A button tied to one keyboard-mode device also names that device, since the same key from another
@@ -1272,7 +1274,7 @@ function BluetoothTurner:showSettings(edit_context)
     end
 
     local tabs = {}
-    for _, context in ipairs{ self._active_context, "menu", "toc", "plugins" } do
+    for _, context in ipairs{ self._active_context, "menu", "toc", "plugins", "dialogs" } do
         local label = context == "toc" and "Contents" or context == "filemanager" and "Files" or CONTEXTS[context].label
         tabs[#tabs + 1] = {
             text = (edit_context == context and "✓ " or "") .. label,

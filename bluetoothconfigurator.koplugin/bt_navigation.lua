@@ -1,11 +1,12 @@
--- Only the foreground KOReader Menu or TouchMenu owns navigation presses.
+-- Give each navigation press to the foreground window only.
+local Dialogs = require("bt_dialogs")
 local Bindings = require("bt_bindings")
 local M = {}
 
 function M.context(kind)
-    local toc, plugins = kind == "toc", kind == "plugins"
+    local toc, plugins, dialogs = kind == "toc", kind == "plugins", kind == "dialogs"
     local cfg = {
-        label = toc and "Table of Contents" or plugins and "Plugins" or "Menu",
+        label = toc and "Table of Contents" or plugins and "Plugins" or dialogs and "Dialogs" or "Menu",
         file_setting = "bindings_" .. kind,
         navigation = true,
         default_bindings = {},
@@ -20,7 +21,11 @@ function M.context(kind)
     end
     add("previous", "Previous item", 19)
     add("next", "Next item", 20)
-    if plugins then
+    if dialogs then
+        add("left", "Left / decrease", 21)
+        add("right", "Right / increase", 22)
+    end
+    if plugins or dialogs then
         add("previous_page", "Previous page", 102)
         add("next_page", "Next page", 103)
     else
@@ -30,7 +35,9 @@ function M.context(kind)
     add("select", "Select", 96)
     add("back", "Back", 97)
     add("close", "Close", 100)
-    if toc then
+    if dialogs then
+        add("confirm", "Confirm", 99)
+    elseif toc then
         add("toggle", "Expand / collapse", 99)
     else
         add("previous_tab", "Previous tab", plugins and 21 or 104)
@@ -53,6 +60,8 @@ local function current(ui)
             -- An opt-in hook on the foreground window only. Never traverse
             -- arbitrary children or call an underlying plugin through a dialog.
             if type(top.onGamepadNavigation) == "function" then return top, "plugins" end
+            local dialog = Dialogs.kind(top)
+            if dialog then return top, "dialogs", dialog end
             local menu = top
             if not isMenu(menu) then
                 menu = top[1]
@@ -141,12 +150,21 @@ local function navigate(menu, kind, action)
     end
 end
 
-function M.router(ui, base, menus, toc, plugins)
-    local profiles = { menu = menus, toc = toc, plugins = plugins or {} }
+function M.router(ui, base, menus, toc, plugins, dialogs, keyLabel)
+    local profiles = { menu = menus, toc = toc, plugins = plugins or {}, dialogs = dialogs or {} }
     local index = {}
     for kind, rows_for_kind in pairs(profiles) do index[kind] = Bindings.index(rows_for_kind) end
+    local function confirmLabel(info)
+        for i, binding in ipairs(profiles.dialogs) do
+            local code = binding.keycode
+            if code and binding.actions and binding.actions.navigation == "confirm"
+                and index.dialogs(code, info) == i then
+                return (keyLabel or tostring)(code)
+            end
+        end
+    end
     return function(code, info)
-        local menu, kind = current(ui)
+        local menu, kind, dialog = current(ui)
         if not menu then return base(code, info) end
         local slot = index[kind](code, info)
         if not slot then return end
@@ -155,9 +173,14 @@ function M.router(ui, base, menus, toc, plugins)
         -- queued before Close must never land in the book or a new dialog.
         return function()
             ui:nextTick(function()
-                local target, profile = current(ui)
-                if not action or target ~= menu or profile ~= kind then return end
-                if kind == "plugins" then
+                local target, profile, subtype = current(ui)
+                if not action or target ~= menu or profile ~= kind or subtype ~= dialog then return end
+                if dialog then
+                    local label
+                    if dialog == "confirm" and action == "select" then label = confirmLabel(info) end
+                    local ok, err = pcall(Dialogs.handle, ui, menu, dialog, action, label, info and info.id)
+                    if not ok then require("logger").warn("Dialog navigation failed:", err) end
+                elseif kind == "plugins" then
                     local ok, err = pcall(menu.onGamepadNavigation, menu, action)
                     if not ok then require("logger").warn("Gamepad navigation failed:", err) end
                 else

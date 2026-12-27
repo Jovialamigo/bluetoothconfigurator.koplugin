@@ -17,7 +17,7 @@ local function simulate(interrupt, fail, interrupt_restore)
     assert(os.remove(root))
     local folder, backup, stage = root .. "/active", root .. "/backup", root .. "/stage"
     local old, new = {}, {}
-    local names = {"main.lua", "_meta.lua", "bt_release.lua", "bt_bindings.lua", "bt_navigation.lua", "bt_http.lua",
+    local names = {"main.lua", "_meta.lua", "bt_release.lua", "bt_bindings.lua", "bt_navigation.lua", "bt_dialogs.lua", "bt_http.lua",
         "bt_onyx.lua", "input_android_patched.lua", "bluetooth_updater.lua", "extra.lua"}
     local lfs = {}
     function lfs.mkdir(path) return ffi.C.mkdir(path, 448) == 0 end
