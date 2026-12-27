@@ -1,9 +1,41 @@
 # Bluetooth Configurator for KOReader on Android
 
-This is [Jovialamigo’s fork](https://github.com/Jovialamigo/bluetoothconfigurator.koplugin) of [TitanDrive’s Bluetooth Configurator](https://github.com/titandrive/bluetoothconfigurator.koplugin), based on upstream v2.2.7. The fork uses the same folder and binding format. Run only one copy. Back up the original plugin directory and `settings/bluetoothconfigurator.lua` before switching.
+Turn pages, adjust the frontlight and navigate KOReader with a Bluetooth gamepad, page turner or hardware keyboard. Set separate controls for books, the file browser, menus, the table of contents, dialogs and compatible plugins.
+
+[**Download the latest release**](https://github.com/Jovialamigo/bluetoothconfigurator.koplugin/releases/latest) · [Button layouts](#choosing-select-and-back) · [Menu controls](#menu-and-table-of-contents) · [Troubleshooting](#if-your-controller-is-not-working)
+
+This Android fork builds on [TitanDrive’s Bluetooth Configurator v2.2.7](https://github.com/titandrive/bluetoothconfigurator.koplugin/tree/e424771a3294d9a0be303f4e104bf2fc87db2c73). The [fork source and tests](https://github.com/Jovialamigo/bluetoothconfigurator.koplugin/tree/fixes/boox-input-updates) live on `fixes/boox-input-updates`. The plugin files on `main` are the original v2.2.7.
+
+## Installation
+
+1. Download the versioned **bluetoothconfigurator.koplugin-vX.Y.Z.zip** file under **Assets** on the [latest release](https://github.com/Jovialamigo/bluetoothconfigurator.koplugin/releases/latest).
+2. Exit KOReader. If upgrading, back up your plugin folder and `koreader/settings/bluetoothconfigurator.lua`. Leave the settings file in place to keep your bindings.
+3. Extract the ZIP into `koreader/plugins/`, replacing the previous plugin folder. Check that `koreader/plugins/bluetoothconfigurator.koplugin/main.lua` exists and that only one copy is installed.
+4. Pair your controller in Android, restart KOReader and open **Tools → Bluetooth Configurator**.
+
+Already using this fork? Open **Bluetooth Configurator → ⚙ → Check for Updates**.
+
+## Gamepad quick start
+
+| Control | Default behavior |
+| --- | --- |
+| X while reading | Open the upper menu. Press X again to open the bottom formatting panel. |
+| L1 / R1 | Switch tabs in either panel. In lists, turn pages. |
+| ← / → | Change pages within the upper menu or move between controls in the bottom panel. |
+| ↑ / ↓ | Move between items. |
+| Select / Back | Activate a highlighted item or go back one level. |
+| Y | Close the menu. |
+
+On the **8BitDo Micro** in D mode, the PlayStation/Xbox layout uses **B** (bottom) for Select and **A** (right) for Back. Nintendo reverses the pair. Change this under **⚙ → Button layout**. Existing profiles keep their saved controls. See [Menu and table of contents](#menu-and-table-of-contents) to enable the new shoulder shortcuts on an older profile.
+
+Tested on a **BOOX Go 7** with an **8BitDo Micro** and KOReader v2026.07.1. Use [input diagnostics](#controller-input-diagnostics) to check which signals another device sends.
+
+<details>
+<summary>Changes in this fork</summary>
 
 ### Changes in the fork
 
+- Version 2.4.6 makes L1 and R1 switch tabs in the upper menu, just like in the bottom formatting panel. In lists and cover grids they still change pages.
 - Version 2.4.5 separates chapter focus from chapter jumps, restores Back in Collections and supports file and folder pickers. Use the **Dialogs** bindings to select controls in book details, statistics, the calendar, book status, skimming, the book map and the page browser.
 - Version 2.4.4 adds a shared **Button layout** setting for Select and Back. Switch between Nintendo and PlayStation/Xbox without changing your reading shortcuts.
 - Version 2.4.3 adds controller navigation in the bottom formatting panel and cover grids in History and Collections. Back and Close work in book details, the book map, the page browser and additional windows with a native return action.
@@ -21,12 +53,10 @@ This is [Jovialamigo’s fork](https://github.com/Jovialamigo/bluetoothconfigura
 - On a BOOX Go 7 with 32 brightness steps, controller brightness changes use the Onyx light API without opening the system slider. This keeps D-pad presses and releases in KOReader. If the optional API is unavailable, the normal Android setter runs.
 - Reader controls were tested with KOReader v2026.07.1 on a BOOX Go 7 with an 8BitDo Micro. Menu and dialog controls were tested with the same KOReader version in an Android 15 emulator using a virtual controller. The device list below is from upstream.
 
+</details>
 
-
-> [!IMPORTANT]
-> This plugin is **Android only.** Have a Kobo? Try [this](https://github.com/onatbas/bluetooth.koplugin) plugin instead. Kindle? Try [this](https://gist.github.com/liquidguru/1e9c77f9389cdf23f94d2a94b220c90a).
-
-Bluetooth Configurator is a KOReader plugin that lets you easily and intuitively map Bluetooth game controller, page turner, and hardware keyboard buttons to actions within the reader and file manager. Not only is this far easier than the official way of using [keymapping](https://github.com/koreader/koreader/wiki/Android-tips-and-tricks#customize-keys), but it provides more controls than keymapping allows. It supports standard media keys, hardware keyboards, and D-pad/joystick controllers. Several page turners can share one set of bindings, and a controller in keyboard mode never gets in the way of typing on a real keyboard.
+<details>
+<summary>Original plugin demo and screenshots</summary>
 
 <img src="demo.gif" height="400" />
 <img height="400" alt="File manager bindings" src="https://github.com/user-attachments/assets/acf1948d-787d-4c68-bdb3-8037c6e6397e" />
@@ -41,20 +71,7 @@ Bluetooth Configurator is a KOReader plugin that lets you easily and intuitively
 
 <img height="400" alt="Press a button" src="https://github.com/user-attachments/assets/0be03810-e824-472a-98f3-f5f57e20c677" />
 
-
-
-
-## Requirements
-
-- KOReader on **Android** (not supported on Kindle, Kobo, or other platforms)
-- A Bluetooth page turner, controller, or device with a hardware keyboard
-
-## Installation
-
-1. Download or clone this repository
-2. Copy the `bluetoothconfigurator.koplugin` folder into your KOReader `plugins` directory
-3. Restart KOReader
-4. Open **Tools → Bluetooth Configurator** from either the file manager or the reader
+</details>
 
 ## Usage
 
@@ -123,12 +140,15 @@ The plugin switches profiles when a standard KOReader menu or the book's table o
 | Controller button | Menu | Contents |
 | --- | --- | --- |
 | ↑ / ↓ | Previous / next item | Previous / next entry |
-| ← / → or L1 / R1 | Previous / next list page | Previous / next list page |
+| ← / → | Previous / next page within the current tab or list | Previous / next list page |
+| L1 / R1 | Previous / next tab in the upper menu, previous / next page in lists | Previous / next list page |
 | A | Select | Go to chapter |
 | B | Back one level, close at the root | Close |
 | Y | Close all menu levels | Close |
 | X | Switch from the reader's upper menu to formatting | Expand or collapse a section |
 | L2 / R2 | Previous / next tab in the main menu | Unassigned |
+
+In the reader and file manager, L1 and R1 wrap between the first and last tabs. L2 and R2 remain available as tab shortcuts. If you saved a **Menu** profile before 2.4.6, it keeps its assignments. To use the new behavior without resetting the profile, set L1 to **Previous tab or page** and R1 to **Next tab or page** in **Menu**.
 
 Use ↑ or ↓ to highlight a row. In the table of contents navigation starts at the current chapter when it is on screen. With no highlight, A focuses the current chapter if visible, otherwise the first available row. A second press opens it. X also requires a highlighted chapter before it can expand or collapse a section. Each press moves once. The brightness hold feature stays in the reading and file manager profiles.
 
@@ -240,7 +260,7 @@ If a controller in keyboard mode is stopping some letters from being typed on a 
 
 ## Updates
 
-Open **Tools → Bluetooth Configurator → ⚙ → Check for Updates**. Both the panel and updater use the installed `_meta.lua`. Only stable releases from the fork are offered. Until the first release, a manual check reports that no releases have been published. The upstream project cannot overwrite this fork through the updater.
+Open **Tools → Bluetooth Configurator → ⚙ → Check for Updates**. Both the panel and updater use the installed `_meta.lua`. Only stable releases from the fork are offered. The upstream project cannot overwrite this fork through the updater.
 
 **Check for updates on wake** enables checks on opening a book and resuming KOReader. They run only with Wi-Fi on, at most once per hour in a session. The network request runs in a child process. Installation always requires confirmation. Exit and reopen KOReader if Android cannot restart it automatically.
 
@@ -290,9 +310,9 @@ If the report stays empty, check pairing, controller mode, and whether KOReader 
 Keycodes, scan codes and axis values are useful for diagnosing compatibility. You can redact the device descriptor before posting publicly.
 
 ## Devices tested by upstream
-Although this plugin should work with any Android based E-Reader and bluetooth controller, it has been validated with the following devices:
+The original project reports testing the following devices. Controller mappings can vary by Android device and connection mode.
 
-### E-Readers / Android Devices 
+### E-Readers / Android Devices
 - Boox Go 7 (Color / Black & White)
 - Boox Nova 2
 - BigMe Hibreak Pro

@@ -149,6 +149,38 @@ return function(test)
         menu:onClose()
         assert(row.actions.page_jmp == 1 and row.actions.increase_frontlight == 3)
     end)
+    test("Menu shows adaptive shoulders and lets a saved profile opt in without a reset", function()
+        local store = require("luasettings"):open()
+        local saved = store.bindings_menu
+        local function openMenu()
+            ui._window_stack = {}
+            instance:showSettings("menu")
+        end
+        local function find(text)
+            for _, row in ipairs(buttons) do
+                if row[1].text == text then return row end
+            end
+            error("Missing control: " .. text)
+        end
+        store.bindings_menu = nil
+        openMenu()
+        assert(find("L1 (102)")[2].text == "Previous tab or page")
+        assert(find("R1 (103)")[2].text == "Next tab or page")
+        assert(not store.bindings_menu)
+        store.bindings_menu = {
+            {keycode=102, scope="controllers", actions={}},
+            {keycode=103, scope="controllers", actions={navigation="next_page"}},
+        }
+        openMenu()
+        assert(find("R1 (103)")[2].text == "Next page")
+        find("R1 (103)")[2].callback()
+        find("Next tab or page")[1].callback()
+        openMenu()
+        assert(find("L1 (102)")[2].text == "Nothing")
+        assert(find("R1 (103)")[2].text == "Next tab or page")
+        assert(store.bindings_menu[2].actions.navigation == "next_tab_or_page")
+        store.bindings_menu = saved
+    end)
     test("editing and resetting a navigation tab preserves other profiles and reading context", function()
         local store = require("luasettings"):open()
         local reader, fm = store.bindings_reader, store.bindings_filemanager

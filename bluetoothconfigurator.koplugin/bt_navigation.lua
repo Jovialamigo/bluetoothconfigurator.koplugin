@@ -25,7 +25,10 @@ function M.context(kind)
         add("left", "Left / decrease", 21)
         add("right", "Right / increase", 22)
     end
-    if plugins or dialogs then
+    if kind == "menu" then
+        add("previous_page", "Previous page", 21)
+        add("next_page", "Next page", 22)
+    elseif plugins or dialogs then
         add("previous_page", "Previous page", 102)
         add("next_page", "Next page", 103)
     else
@@ -43,6 +46,10 @@ function M.context(kind)
         if not plugins then add("formatting", "Show bottom menu in book", 99) end
         add("previous_tab", "Previous tab", plugins and 21 or 104)
         add("next_tab", "Next tab", plugins and 22 or 105)
+        if kind == "menu" then
+            add("previous_tab_or_page", "Previous tab or page", 102)
+            add("next_tab_or_page", "Next tab or page", 103)
+        end
     end
     return cfg
 end
@@ -289,6 +296,18 @@ local function page(menu, step)
     focus(menu, items[step > 0 and 1 or #items])
 end
 
+-- The Menu profile also drives plain lists, cover grids and Files. Resolve
+-- only the adaptive actions so explicit page and tab bindings stay literal.
+local function menuAction(menu, action)
+    if action ~= "previous_tab_or_page" and action ~= "next_tab_or_page" then return action end
+    local previous = action == "previous_tab_or_page"
+    local bar = menu.bar
+    if menu.cur_tab and bar and bar.switchToTab and bar.icon_widgets and #bar.icon_widgets > 1 then
+        return previous and "previous_tab" or "next_tab"
+    end
+    return previous and "previous_page" or "next_page"
+end
+
 local function navigate(menu, kind, action)
     if kind == "picker" then
         if action == "back" then return menu:btBack() end
@@ -419,7 +438,7 @@ function M.router(ui, base, menus, toc, plugins, dialogs, keyLabel, layout)
         end
         local slot = index[kind](code, info)
         if not slot then return end
-        local action = profiles[kind][slot].actions.navigation
+        local binding_action = profiles[kind][slot].actions.navigation
         local picker_items = dialog == "picker" and menu.item_table
         local files = kind == "files" or dialog == "grid" or dialog == "path"
         local captured_layout = (files or kind == "toc" or kind == "dialogs") and menu.layout
@@ -428,8 +447,9 @@ function M.router(ui, base, menus, toc, plugins, dialogs, keyLabel, layout)
         return function()
             ui:nextTick(function()
                 local target, profile, subtype = current(ui)
-                if not action or target ~= menu or profile ~= kind or subtype ~= dialog then return end
+                if not binding_action or target ~= menu or profile ~= kind or subtype ~= dialog then return end
                 if captured_layout and menu.layout ~= captured_layout then return end
+                local action = menuAction(menu, binding_action)
                 if files then
                     local ok, err = pcall(navigateFiles, menu, action, code, kind == "files", dialog == "path")
                     if not ok then require("logger").warn("File navigation failed:", err) end

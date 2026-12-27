@@ -198,6 +198,65 @@ return function(test, bridge, wait)
         press(20); press(99); press(96)
         assert(m.chosen == entry)
     end)
+    local function tabbed(menu)
+        menu.cur_tab = 1
+        menu.bar = { icon_widgets = {{}, {}, {}} }
+        function menu.bar:switchToTab(i)
+            menu.cur_tab = i
+            menu.switches = (menu.switches or 0) + 1
+        end
+    end
+    test("upper menu shoulders wrap tabs while arrows page inside the tab", function()
+        local m, ui = fixture(false)
+        tabbed(m)
+        for _, device in ipairs{micro, pad} do
+            local lookup = layoutRouter(ui, "playstation_xbox")
+            local function press(code) lookup(code, device)(); ui:run() end
+            press(102); assert(m.cur_tab == 3 and m.page == 1)
+            press(103); assert(m.cur_tab == 1 and m.page == 1)
+            press(22); assert(m.cur_tab == 1 and m.page == 2)
+            press(21); assert(m.cur_tab == 1 and m.page == 1)
+            press(103); assert(m.cur_tab == 2 and m.page == 1)
+            press(102); assert(m.cur_tab == 1 and m.page == 1)
+        end
+        assert(m.switches == 8)
+    end)
+    test("file manager upper menu uses tabs even with a Files override and ignores covered presses", function()
+        local m, ui = fixture(false)
+        tabbed(m)
+        local container = m.show_parent
+        ui.stack = { {file_chooser={}}, container }
+        local lookup = layoutRouter(ui, "nintendo", function() return 7 end)
+        lookup(103, pad)(); ui:run()
+        assert(m.cur_tab == 2 and m.page == 1)
+        lookup(102, pad)()
+        ui.stack[3] = { modal=true, onClose=function() end }
+        ui:run()
+        assert(m.cur_tab == 2 and m.switches == 1)
+    end)
+    test("shoulders page in ordinary lists and single-tab menus, while triggers stay tab-only", function()
+        local m, _, _, press = fixture(false)
+        press(103); assert(m.page == 2)
+        press(104); assert(m.page == 2)
+        press(102); assert(m.page == 1)
+        tabbed(m)
+        m.bar.icon_widgets = {{}}
+        press(103); assert(m.page == 2 and not m.switches)
+        press(102); assert(m.page == 1 and not m.switches)
+    end)
+    test("saved page actions, Nothing and remapped tab controls take priority over shoulder defaults", function()
+        local m, _, _, press = fixture(false, {
+            {keycode=102, scope="controllers", actions={}},
+            {keycode=103, scope="controllers", actions={navigation="next_page"}},
+            {keycode=108, scope="controllers", actions={navigation="previous_tab_or_page"}},
+        })
+        tabbed(m)
+        press(103); press(102)
+        assert(m.page == 2 and m.cur_tab == 1)
+        press(108); assert(m.cur_tab == 3 and m.page == 2)
+        m.cur_tab, m.bar = nil, nil
+        press(108); assert(m.page == 1)
+    end)
     test("TouchMenu uses the active tab and ignores header and disabled rows", function()
         local m, _, _, press = fixture(false)
         m.cur_tab = 3
@@ -473,6 +532,21 @@ return function(test, bridge, wait)
         press(99); assert(m.closed and config.config_dialog)
         press(99)
         package.loaded[path] = saved
+    end)
+    test("Android shoulder repeats cannot skip tabs and separate rapid presses still work", function()
+        local m, ui, lookup = fixture(false)
+        tabbed(m)
+        local previous = bridge.lookup
+        bridge.lookup = function(code) return lookup(code, micro) end
+        for _, code in ipairs{103, 103, 102} do
+            wait{ id = 8, code = code }
+            wait{ id = 8, code = code, repeats = 1 }
+            wait{ id = 8, code = code, action = 1 }
+        end
+        bridge.lookup = previous
+        assert(#ui.tasks == 3)
+        ui:run()
+        assert(m.switches == 3 and m.cur_tab == 2 and m.page == 1)
     end)
     test("the Android pump queues one menu action per key or axis press and cancels holds", function()
         local m, ui, lookup = fixture(true)
