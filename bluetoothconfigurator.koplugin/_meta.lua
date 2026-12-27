@@ -1,6 +1,6 @@
 return {
-    name = "bluetoothconfigurator",
     fullname = "Bluetooth Configurator",
-    description = "Map controller and keyboard buttons to reader and file manager actions",
-    version = "2.2.7",
+    description = "Map controller and keyboard buttons to reading, file browsing, menus, dialogs and plugin windows",
+    version = "2.4.6",
+    update_repo = "Jovialamigo/bluetoothconfigurator.koplugin",
 }

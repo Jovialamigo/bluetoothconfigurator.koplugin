@@ -1,68 +1,14 @@
+-- Install two small filters into KOReader's existing Android event pump.
+-- No private copy of the poll loop, lifecycle, keyboard or touch implementation.
 local ffi = require("ffi")
 local bit = require("bit")
 local C = ffi.C
-
 local android = require("android")
-require("ffi/posix_h")
-require("ffi/linux_input_h")
-
-local input = {
-    -- to trigger refreshes for certain Android framework events:
-    device = nil,
-    -- NOPs
-    open = function() end,
-    close = function() end,
-    closeAll = function() end,
-    fakeTapInput = function() end,
-    -- Tell front that we're a custom imp with no concept of paths/fd
-    is_ffi = true,
-    -- Set to function(code) to capture the next key down event
-    capture_callback = nil,
-    -- Set to function(event) to observe input events without consuming them.
-    -- Used by the plugin's screenshot-friendly controller diagnostics.
-    debug_callback = nil,
-    supports_input_debug = true,
-    -- Set to function(code, device_info) returning the key code to hand to KOReader. The plugin uses it
-    -- to send a bound button as its binding's own code only when it comes from the right device, so
-    -- the same key from another device (a keyboard's letter, say) stays an ordinary key.
-    route_key = nil,
-    supports_routing = true,
-}
-
-local inputQueue = {}
-
-local function genInputTimeval(ts)
-    local timev = { sec = 0, usec = 0 }
-    if ts then
-        -- If we've got one, trust the native event's timestamp, they're guaranteed to be in the CLOCK_MONOTONIC timebase.
-        -- ns to µs
-        -- NOTE: Unlike the Java APIs, this is in nanoseconds!
-        --       c.f., https://developer.android.com/ndk/reference/group/input#amotionevent_geteventtime
-        local us = ts / 1000
-        -- TimeVal, how I miss thee...
-        timev.sec = math.floor(tonumber(us / 1000000))
-        timev.usec = tonumber(us % 1000000)
-    else
-        -- Otherwise, synthetize one in the same time scale.
-        -- TimeVal probably ought to be in base...
-        local timespec = ffi.new("struct timespec")
-        C.clock_gettime(C.CLOCK_MONOTONIC, timespec)
-        timev.sec = tonumber(timespec.tv_sec)
-        -- ns to µs
-        timev.usec = math.floor(tonumber(timespec.tv_nsec / 1000))
-    end
-
-    return timev
-end
-
-local function genEmuEvent(evtype, code, value, timev, ts)
-    local ev = {
-        type = tonumber(evtype),
-        code = tonumber(code),
-        value = tonumber(value),
-        time = timev or genInputTimeval(ts),
-    }
-    table.insert(inputQueue, ev)
+local M = {}
+local input = { supports_input_debug = true, held = {} }
+local emit, virtual_key
+local function wake(slot, timestamp)
+    emit(C.EV_KEY, virtual_key, slot or 0, nil, timestamp)
 end
 
 -- Gamepad D-pad axis support.
@@ -106,6 +52,9 @@ local function getDeviceInfo(device_id)
                 keyboard_type = tonumber(jni:callIntMethod(device, "getKeyboardType", "()I")),
                 is_virtual = jni:callBooleanMethod(device, "isVirtual", "()Z"),
             }
+            if (tonumber(android.app.activity.sdkVersion) or 0) >= 29 then
+                result.is_external = jni:callBooleanMethod(device, "isExternal", "()Z")
+            end
             if name ~= nil then jni.env[0].DeleteLocalRef(jni.env, name) end
             if descriptor ~= nil then jni.env[0].DeleteLocalRef(jni.env, descriptor) end
             jni.env[0].DeleteLocalRef(jni.env, device)
@@ -124,10 +73,10 @@ local function emitDebug(event)
         -- Diagnostics must never be able to interrupt normal input handling.
         pcall(input.debug_callback, event)
         -- The controller event itself is consumed below so it cannot operate
-        -- the diagnostic UI. Leave a harmless sync event in KOReader's input
+        -- the diagnostic UI. Leave a private event in KOReader's input
         -- queue to wake its UI loop and run the scheduled report refresh now,
         -- instead of waiting for the normal long poll timeout.
-        genEmuEvent(C.EV_SYN, C.SYN_REPORT, 0)
+        wake()
     end
 end
 
@@ -137,7 +86,7 @@ local function debugMotionEvent(motion_event)
     local source = nativeNumber("AInputEvent_getSource", motion_event, 0)
     -- Touchscreen input belongs to the diagnostic UI itself, not the
     -- controller report, and must remain usable for Copy/Back/Close.
-    if source == 0x00001002 then return end
+    if bit.band(source, 0x1002) == 0x1002 then return end
 
     local axes = {}
     -- Android currently defines standard controller axes below 48. Reporting
@@ -162,383 +111,196 @@ local function debugMotionEvent(motion_event)
     }
 end
 
-local hat_x, hat_y = 0, 0
-local trig_l, trig_r = false, false
+-- D-pad and left stick share directions. Do not mix the right stick (Z/RZ
+-- or RX/RY) with analog triggers. Hysteresis avoids double turns from jitter.
+local axes = {
+    { 0, 15, 21, 22 }, { 1, 16, 19, 20 },
+    { 11, 12, 901, 902 }, { 14, 13, 903, 904 },
+    { 17, 23, nil, 104 }, { 18, 22, nil, 105 },
+}
+local states, triggers = {}, {}
 
-local function handleHatAxes(motion_event)
-    -- Only process gamepad/joystick-source events
-    -- AINPUT_SOURCE_JOYSTICK = 0x01000010, AINPUT_SOURCE_GAMEPAD = 0x00000401
-    local src = tonumber(android.lib.AInputEvent_getSource(motion_event)) or 0
-    if bit.band(src, 0x01000010) == 0 and bit.band(src, 0x00000401) == 0 then return end
-    local timev = genInputTimeval(android.lib.AMotionEvent_getEventTime(motion_event))
-    local device_info
-    local function device()
-        if device_info == nil then
-            device_info = getDeviceInfo(nativeNumber("AInputEvent_getDeviceId", motion_event, -1)) or false
-        end
-        return device_info or nil
+function M.reset(id)
+    if id then
+        states[id], triggers[id], deviceInfoCache[id], input.held[id] = nil, nil, nil, nil
+    else
+        states, triggers, deviceInfoCache, input.held = {}, {}, {}, {}
     end
-    local function routed(code)
-        if input.route_key then return input.route_key(code, device()) or code end
-        return code
+end
+
+-- Some controllers deliver L2/R2 both as analog motion and as a key.
+-- Emit only the first down edge and wait for both sources to release.
+local function triggerEdge(id, code, source, pressed)
+    if code ~= 104 and code ~= 105 then return true end
+    local device = triggers[id] or {}
+    triggers[id] = device
+    local active = device[code] or {}
+    local was_down = next(active) ~= nil
+    active[source] = pressed or nil
+    local is_down = next(active) ~= nil
+    device[code] = is_down and active or nil
+    if not is_down and input.held[id] and input.held[id].code == code then
+        input.held[id] = nil
     end
-    -- Read both AXIS_X/Y (0/1, used by some controllers) and AXIS_HAT_X/Y (15/16, used by others e.g. SN30 Pro)
-    local ax0 = tonumber(android.lib.AMotionEvent_getAxisValue(motion_event, 0, 0)) or 0
-    local ay0 = tonumber(android.lib.AMotionEvent_getAxisValue(motion_event, 1, 0)) or 0
-    local ax15 = tonumber(android.lib.AMotionEvent_getAxisValue(motion_event, 15, 0)) or 0
-    local ay16 = tonumber(android.lib.AMotionEvent_getAxisValue(motion_event, 16, 0)) or 0
-    local raw_x = math.abs(ax15) > math.abs(ax0) and ax15 or ax0
-    local raw_y = math.abs(ay16) > math.abs(ay0) and ay16 or ay0
-    local nx = raw_x
-    local ny = raw_y
-    if math.abs(nx) < 0.5 then nx = 0 elseif nx > 0 then nx = 1 else nx = -1 end
-    if math.abs(ny) < 0.5 then ny = 0 elseif ny > 0 then ny = 1 else ny = -1 end
-    local changed = false
-    if nx ~= hat_x then
-        if hat_x ~= 0 then genEmuEvent(C.EV_KEY, routed(hat_x < 0 and 21 or 22), 0, timev) end
-        if nx ~= 0 then
-            local code = nx < 0 and 21 or 22
-            genEmuEvent(C.EV_KEY, routed(code), 1, timev)
-            if input.capture_callback then
-                local cb = input.capture_callback
-                input.capture_callback = nil
-                cb(code, device())
+    return is_down and not was_down
+end
+
+-- A joystick can remain silent until release. Check the live device, not
+-- the identity cache, in case Bluetooth disconnected without a release.
+function input.canRepeat(id)
+    if input.debug_callback or input.capture_callback or id < 0 then return false end
+    local ok, active = pcall(function()
+        return android.jni:context(android.app.activity.vm, function(jni)
+            if not jni:callBooleanMethod(android.app.activity.clazz, "hasWindowFocus", "()Z") then
+                return false
             end
-        end
-        hat_x = nx
-        changed = true
-    end
-    if ny ~= hat_y then
-        if hat_y ~= 0 then genEmuEvent(C.EV_KEY, routed(hat_y < 0 and 19 or 20), 0, timev) end
-        if ny ~= 0 then
-            local code = ny < 0 and 19 or 20
-            genEmuEvent(C.EV_KEY, routed(code), 1, timev)
-            if input.capture_callback then
-                local cb = input.capture_callback
-                input.capture_callback = nil
-                cb(code, device())
-            end
-        end
-        hat_y = ny
-        changed = true
-    end
-    -- Analog triggers: L2 = ABS_Z → axis 11 or AXIS_LTRIGGER 17 or AXIS_BRAKE 23
-    --                  R2 = ABS_RZ → axis 14 or AXIS_RTRIGGER 18 or AXIS_GAS 22
-    -- Map to AKEYCODE_BUTTON_L2 (104) / AKEYCODE_BUTTON_R2 (105)
-    local lv = math.max(
-        tonumber(android.lib.AMotionEvent_getAxisValue(motion_event, 11, 0)) or 0,
-        tonumber(android.lib.AMotionEvent_getAxisValue(motion_event, 17, 0)) or 0,
-        tonumber(android.lib.AMotionEvent_getAxisValue(motion_event, 23, 0)) or 0)
-    local rv = math.max(
-        tonumber(android.lib.AMotionEvent_getAxisValue(motion_event, 14, 0)) or 0,
-        tonumber(android.lib.AMotionEvent_getAxisValue(motion_event, 18, 0)) or 0,
-        tonumber(android.lib.AMotionEvent_getAxisValue(motion_event, 22, 0)) or 0)
-    local nl = lv > 0.1
-    local nr = rv > 0.1
-    if nl ~= trig_l then
-        genEmuEvent(C.EV_KEY, routed(104), nl and 1 or 0, timev)
-        if nl and input.capture_callback then
-            local cb = input.capture_callback
-            input.capture_callback = nil
-            cb(104, device())
-        end
-        trig_l = nl
-        changed = true
-    end
-    if nr ~= trig_r then
-        genEmuEvent(C.EV_KEY, routed(105), nr and 1 or 0, timev)
-        if nr and input.capture_callback then
-            local cb = input.capture_callback
-            input.capture_callback = nil
-            cb(105, device())
-        end
-        trig_r = nr
-        changed = true
-    end
-    if changed then
-        genEmuEvent(C.EV_SYN, C.SYN_REPORT, 0, timev)
-    end
+            local device = jni:callStaticObjectMethod("android/view/InputDevice", "getDevice",
+                "(I)Landroid/view/InputDevice;", ffi.new("int", id))
+            if device == nil then return false end
+            jni.env[0].DeleteLocalRef(jni.env, device)
+            return true
+        end)
+    end)
+    return ok and active
 end
 
--- Keep track of all the active pointers in the current gesture.
--- *hash*, key is a pointer *id* (i.e., its slot number),
--- value is a boolean, denoting whether the pointer is currently down (e.g., in contact) (true), up (false) or inactive (nil).
-local pointers = {}
-local function setPointerDown(slot, down)
-    if pointers[slot] ~= down then
-        pointers[slot] = down
-    end
-end
-
-local function genTouchDownEvent(event, slot, index)
-    local x = android.lib.AMotionEvent_getX(event, index)
-    local y = android.lib.AMotionEvent_getY(event, index)
-    local timev = genInputTimeval(android.lib.AMotionEvent_getEventTime(event))
-    genEmuEvent(C.EV_ABS, C.ABS_MT_SLOT, slot, timev)
-    genEmuEvent(C.EV_ABS, C.ABS_MT_TRACKING_ID, slot, timev)
-    genEmuEvent(C.EV_ABS, C.ABS_MT_POSITION_X, x, timev)
-    genEmuEvent(C.EV_ABS, C.ABS_MT_POSITION_Y, y, timev)
-    genEmuEvent(C.EV_SYN, C.SYN_REPORT, 0, timev)
-end
-
-local function genTouchUpEvent(event, slot, index)
-    local x = android.lib.AMotionEvent_getX(event, index)
-    local y = android.lib.AMotionEvent_getY(event, index)
-    local timev = genInputTimeval(android.lib.AMotionEvent_getEventTime(event))
-    genEmuEvent(C.EV_ABS, C.ABS_MT_SLOT, slot, timev)
-    genEmuEvent(C.EV_ABS, C.ABS_MT_TRACKING_ID, -1, timev)
-    genEmuEvent(C.EV_ABS, C.ABS_MT_POSITION_X, x, timev)
-    genEmuEvent(C.EV_ABS, C.ABS_MT_POSITION_Y, y, timev)
-    genEmuEvent(C.EV_SYN, C.SYN_REPORT, 0, timev)
-end
-
-local function genTouchMoveEvent(event, timev, slot, index)
-    -- NOTE: May return a float for events w/ subpixel precision.
-    local x = android.lib.AMotionEvent_getX(event, index)
-    local y = android.lib.AMotionEvent_getY(event, index)
-    genEmuEvent(C.EV_ABS, C.ABS_MT_SLOT, slot, timev)
-    genEmuEvent(C.EV_ABS, C.ABS_MT_POSITION_X, x, timev)
-    genEmuEvent(C.EV_ABS, C.ABS_MT_POSITION_Y, y, timev)
-end
-
-local function genEndTouchEvent(event, timev)
-    genEmuEvent(C.EV_SYN, C.SYN_REPORT, 0, timev)
-end
-
-local function genAndroidCancelEvent(event)
-    local timev = genInputTimeval(android.lib.AMotionEvent_getEventTime(event))
-    -- We piggyback on this EV_MSC code, because our EV_MSC handler already handles it via Device.input:resetState(),
-    -- which is *exactly* what we want to happen ;).
-    genEmuEvent(C.EV_MSC, C.APP_CMD_LOST_FOCUS, 42, timev)
-end
-
--- NOTE: As far as AMotionEvent_getPointerId is concerned, keep in mind that while the id (e.g., slot) that it returns
---       is constant across a pointer's lifetime (i.e., a single gesture), its index *can* and *will* vary across events!
---       (As it's literally an index to the native MotionEvent array where the data is stored).
--- NOTE: The documentation is not always super clear on the fact that the data is always at index 0 for
---       AMOTION_EVENT_ACTION_DOWN & AMOTION_EVENT_ACTION_UP, so, use the source, Luke! c.f., TouchInputMapper::dispatchMotion @
--- https://android.googlesource.com/platform//frameworks/native/+/master/services/inputflinger/reader/mapper/TouchInputMapper.cpp
-local function motionEventHandler(motion_event)
-    local source = nativeNumber("AInputEvent_getSource", motion_event, 0)
-    debugMotionEvent(motion_event)
-    -- Controller motion is recorded above and kept out of KOReader's normal
-    -- UI. Touchscreen motion still has to reach the diagnostic controls.
-    if input.debug_callback and source ~= 0x00001002 then return end
-    pcall(handleHatAxes, motion_event)
-    if android.isTouchscreenIgnored() then
+-- A fresh token on every press invalidates earlier timers, even if the
+-- same button is released and pressed again between two UI frames.
+local function press(slot, id, code, axis, timestamp)
+    if type(slot) == "function" then
+        -- Menu callbacks queue a single action on the UI thread, never a hold.
+        input.held[id] = nil
+        slot()
+        wake()
         return
     end
-
-    local action = android.lib.AMotionEvent_getAction(motion_event)
-    local flags = bit.band(action, C.AMOTION_EVENT_ACTION_MASK)
-    if flags == C.AMOTION_EVENT_ACTION_DOWN then
-        -- Happens on the *first* contact of a gesture (data is always at index 0),
-        local slot = android.lib.AMotionEvent_getPointerId(motion_event, 0)
-        setPointerDown(slot, true)
-        genTouchDownEvent(motion_event, slot, 0)
-    elseif flags == C.AMOTION_EVENT_ACTION_POINTER_DOWN then
-        local pointer_index = bit.rshift(
-                                        bit.band(action, C.AMOTION_EVENT_ACTION_POINTER_INDEX_MASK),
-                                        C.AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT)
-        local slot = android.lib.AMotionEvent_getPointerId(motion_event, pointer_index)
-        setPointerDown(slot, true)
-        genTouchDownEvent(motion_event, slot, pointer_index)
-    elseif flags == C.AMOTION_EVENT_ACTION_UP then
-        -- Happens once the *last* contact of a gesture has been lifted (data is always at index 0)
-        local slot = android.lib.AMotionEvent_getPointerId(motion_event, 0)
-        setPointerDown(slot, false)
-        genTouchUpEvent(motion_event, slot, 0)
-    elseif flags == C.AMOTION_EVENT_ACTION_POINTER_UP then
-        local pointer_index = bit.rshift(
-                                        bit.band(action, C.AMOTION_EVENT_ACTION_POINTER_INDEX_MASK),
-                                        C.AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT)
-        local slot = android.lib.AMotionEvent_getPointerId(motion_event, pointer_index)
-        setPointerDown(slot, false)
-        genTouchUpEvent(motion_event, slot, pointer_index)
-    elseif flags == C.AMOTION_EVENT_ACTION_MOVE then
-        -- There may be multiple pointers involved, only request the ts once
-        local timev = genInputTimeval(android.lib.AMotionEvent_getEventTime(motion_event))
-
-        -- This effectively gives us the size of the current MotionEvent array...
-        local pointer_count = tonumber(android.lib.AMotionEvent_getPointerCount(motion_event))
-        for i = 0, pointer_count - 1 do
-            -- So, loop through the array, and if that pointer is still down, move it
-            local slot = android.lib.AMotionEvent_getPointerId(motion_event, i)
-            if pointers[slot] then
-                genTouchMoveEvent(motion_event, timev, slot, i)
-            end
-        end
-
-        -- Bundle everything in a single input frame
-        genEndTouchEvent(motion_event, timev)
-    elseif flags == C.AMOTION_EVENT_ACTION_CANCEL then
-        -- Invalidate the pointers, and push a custom event to notify front to do the same.
-        -- NOTE: We preserve the actual table object to avoid garbage churn,
-        --       as we're liable to see a similar amount of slots show up again later.
-        for slot, _ in pairs(pointers) do
-            pointers[slot] = nil
-        end
-        genAndroidCancelEvent(motion_event)
-    end
+    input.held[id] = { slot = slot, id = id, code = code, axis = axis }
+    wake(slot, timestamp)
 end
 
-local function keyEventHandler(key_event)
-    local code = android.lib.AKeyEvent_getKeyCode(key_event)
-    local action = android.lib.AKeyEvent_getAction(key_event)
-    if input.debug_callback then
-        local device_id = nativeNumber("AInputEvent_getDeviceId", key_event, -1)
-        emitDebug{
-            kind = "key",
-            action = tonumber(action),
-            keycode = tonumber(code),
-            scancode = nativeNumber("AKeyEvent_getScanCode", key_event, -1),
-            source = nativeNumber("AInputEvent_getSource", key_event, 0),
-            device_id = device_id,
-            device_info = getDeviceInfo(device_id),
-            repeat_count = nativeNumber("AKeyEvent_getRepeatCount", key_event, 0),
-        }
-        -- Keep diagnostic key presses out of KOReader's normal event queue.
-        -- They are still marked handled for Android by the caller.
-        return 1
+local function capture(code, info)
+    local callback = input.capture_callback
+    input.capture_callback = nil
+    callback(code, info)
+    wake()
+end
+
+local function motion(event)
+    local source = nativeNumber("AInputEvent_getSource", event, 0)
+    if bit.band(source, 0x01000010) ~= 0x01000010 and bit.band(source, 0x401) ~= 0x401 then
+        return false
     end
-    local device_info
-    local function device()
-        if device_info == nil then
-            device_info = getDeviceInfo(nativeNumber("AInputEvent_getDeviceId", key_event, -1)) or false
+    local id = nativeNumber("AInputEvent_getDeviceId", event, -1)
+    if input.debug_callback then
+        states[id], triggers[id], input.held[id] = nil, nil, nil
+        debugMotionEvent(event)
+        return true
+    end
+    if android.lib.AMotionEvent_getAction(event) == C.AMOTION_EVENT_ACTION_CANCEL then
+        M.reset(id)
+        return true
+    end
+    local down = states[id] or {}
+    states[id] = down
+    local capturing = input.capture_callback
+    for i, spec in ipairs(axes) do
+        local a = tonumber(android.lib.AMotionEvent_getAxisValue(event, spec[1], 0))
+        local b = tonumber(android.lib.AMotionEvent_getAxisValue(event, spec[2], 0))
+        local value = math.abs(a) > math.abs(b) and a or b
+        local threshold = down[i] and 0.35 or 0.60
+        local code
+        if value >= threshold then code = spec[4]
+        elseif value <= -threshold then code = spec[3] end
+        if code ~= down[i] then
+            local held = input.held[id]
+            if down[i] == 104 or down[i] == 105 then
+                triggerEdge(id, down[i], "axis", false)
+            elseif held and held.axis == i then
+                input.held[id] = nil
+            end
+            down[i] = code
+            if code and triggerEdge(id, code, "axis", true) then
+                local info = getDeviceInfo(id)
+                if capturing then
+                    if input.capture_callback then capture(code, info) end
+                else
+                    local slot = input.lookup and input.lookup(code, info)
+                    if slot then press(slot, id, code, i, android.lib.AMotionEvent_getEventTime(event)) end
+                end
+            end
         end
-        return device_info or nil
+    end
+    return true
+end
+
+local function key(event)
+    local code = tonumber(android.lib.AKeyEvent_getKeyCode(event))
+    local action = tonumber(android.lib.AKeyEvent_getAction(event))
+    local id = nativeNumber("AInputEvent_getDeviceId", event, -1)
+    local repeats = nativeNumber("AKeyEvent_getRepeatCount", event, 0)
+    local held = input.held[id]
+    local pressed = action == C.AKEY_EVENT_ACTION_DOWN
+    local edge = triggerEdge(id, code, "key", pressed)
+    if not pressed and code ~= 104 and code ~= 105 and held and not held.axis and held.code == code then
+        input.held[id] = nil
+    end
+    if input.debug_callback then
+        emitDebug{
+            kind = "key", action = action, keycode = code,
+            time_ns = nativeNumber("AKeyEvent_getEventTime", event, 0),
+            scancode = nativeNumber("AKeyEvent_getScanCode", event, -1),
+            source = nativeNumber("AInputEvent_getSource", event, 0),
+            device_id = id, device_info = getDeviceInfo(id), repeat_count = repeats,
+        }
+        return true
     end
     if input.capture_callback and action == C.AKEY_EVENT_ACTION_DOWN then
-        local cb = input.capture_callback
-        input.capture_callback = nil
-        cb(tonumber(code), device())
-        return 1
+        if edge and repeats == 0 and code > 0 then capture(code, getDeviceInfo(id)) end
+        return true
     end
-    local out = code
-    if input.route_key and (action == C.AKEY_EVENT_ACTION_DOWN or action == C.AKEY_EVENT_ACTION_UP) then
-        out = input.route_key(tonumber(code), device()) or code
+    local slot = input.lookup and input.lookup(code, getDeviceInfo(id))
+    if not slot then return false end
+    if pressed and edge and repeats == 0 then
+        press(slot, id, code, nil, android.lib.AKeyEvent_getEventTime(event))
     end
-    -- A routed key belongs to a binding. Volume and mute only get their usual
-    -- treatment when they are not bound; otherwise the binding would never run.
-    if out ~= code then -- luacheck: ignore 542
-        -- bound: queued below
-    elseif code == C.AKEYCODE_VOLUME_UP
-    or code == C.AKEYCODE_VOLUME_DOWN then
-        if android.getVolumeKeysIgnored() then
-            return 0 -- event not consumed
-        end
-    elseif code == C.AKEYCODE_MUTE
-    or code == C.AKEYCODE_VOLUME_MUTE then
-        if android.getVolumeKeysIgnored() then
-            return 0
-        else
-            return 1
-        end
-    end
-    if code == C.AKEYCODE_BACK and android.isBackButtonIgnored() then
-        return 1
-    end
-    if action == C.AKEY_EVENT_ACTION_DOWN then
-        genEmuEvent(C.EV_KEY, out, 1, nil, android.lib.AKeyEvent_getEventTime(key_event))
-    elseif action == C.AKEY_EVENT_ACTION_UP then
-        genEmuEvent(C.EV_KEY, out, 0, nil, android.lib.AKeyEvent_getEventTime(key_event))
-    end
-    return 1 -- event consumed
+    return true
 end
 
-local function commandHandler(code, value)
-    genEmuEvent(C.EV_MSC, code, value)
+-- KOReader has no public hook for native device IDs or joystick axes.
+-- Probe every dependency before touching the pump. Unsupported versions
+-- must keep working, including volume keys, typing and screen gestures.
+local function find(fn, name)
+    for i = 1, math.huge do
+        local field, value = debug.getupvalue(fn, i)
+        if not field then break end
+        if field == name and type(value) == "function" then return value, i end
+    end
+    error("Incompatible Android input: missing " .. name)
 end
 
-function input.waitForEvent(sec, usec)
-    -- TimeVal's :tomsecs if we were passed one to begin with, otherwise, -1 => block
-    local timeout = sec and math.floor(sec * 1000000 + usec + 0.5) / 1000 or -1
-
-    -- Reset the queue
-    inputQueue = {}
-
-    -- Will point to the the raw fd number
-    local fd     = ffi.new("int[1]")
-    -- Will point to the poll events
-    local events = ffi.new("int[1]")
-    -- Will point to the data passed at addFd/attachLooper time, c.f., the android_poll_source struct definition.
-    -- NOTE: Its id field is mostly redundant, as ALooper already returns the ident.
-    --       And its process function can be used as a weird delayed callback mechanism, but ALooper already has native callback handling :?.
-    --       TL;DR: We don't actually use it here.
-    local source = ffi.new("struct android_poll_source*[1]")
-    -- NOTE: Much like the C backend, we only process a *single* fd per waitForEvent iteration.
-    --       Although, in the Android case, things are a bit more complex, because this is a wrapper around epoll:
-    --       the backend actually accumulates every poll event in a single (inner) iteration, and enqueues those in a list.
-    --       That list is what the public function processes, and it processes it item by item, returning one item per call.
-    --       c.f., https://android.googlesource.com/platform/system/core/+/refs/heads/master/libutils/Looper.cpp
-    -- NOTE: We don't use callbacks, so pollOnce is good enough for us, no need to resort to pollAll :).
-    local poll_state = android.lib.ALooper_pollOnce(timeout, fd, events, ffi.cast("void**", source))
-    if poll_state >= 0 then
-        -- NOTE: Since we actually want to process this in Lua-land (i.e., here), and not in C-land,
-        --       we do *NOT* make use of the weird delayed callback mechanism afforded by the android_poll_source struct
-        --       we pass as the data pointer to ALooper in the glue code when registering a polling source.
-        --       Instead, we do everything here, which is why this may look eerily like the C functions
-        --       process_cmd & process_input in the glue code.
-        --       Sidebar: if you *actually* need to process stuff in C-land ASAP, use ALooper's native callback system.
-        if poll_state == C.LOOPER_ID_MAIN then
-            -- e.g., source[0].process(android.app, source[0]) where process would point to process_cmd
-            local cmd = android.glue.android_app_read_cmd(android.app)
-            while cmd ~= -1 do
-                android.glue.android_app_pre_exec_cmd(android.app, cmd)
-                commandHandler(cmd, 1)
-                android.glue.android_app_post_exec_cmd(android.app, cmd)
-
-                -- Should return -1 (EAGAIN) when we've drained the pipe
-                cmd = android.glue.android_app_read_cmd(android.app)
-            end
-        elseif poll_state == C.LOOPER_ID_INPUT then
-            -- e.g., source[0].process(android.app, source[0]) where process would point to process_input
-            local event = ffi.new("AInputEvent*[1]")
-            while android.lib.AInputQueue_getEvent(android.app.inputQueue, event) >= 0 do
-                if android.lib.AInputQueue_preDispatchEvent(android.app.inputQueue, event[0]) == 0 then
-                    local event_type = android.lib.AInputEvent_getType(event[0])
-                    local handled = 1
-                    if event_type == C.AINPUT_EVENT_TYPE_MOTION then
-                        motionEventHandler(event[0])
-                    elseif event_type == C.AINPUT_EVENT_TYPE_KEY then
-                        handled = keyEventHandler(event[0])
-                    end
-                    android.lib.AInputQueue_finishEvent(android.app.inputQueue, event[0], handled)
-                end
-            end
-        elseif poll_state == C.LOOPER_ID_USER then
-            local message = ffi.new("unsigned char [4]")
-            -- Similarly, read will return -1 (EAGAIN) when we've drained the pipe
-            while C.read(fd[0], message, 4) == 4 do
-                if message[0] == C.AEVENT_POWER_CONNECTED then
-                    commandHandler(C.AEVENT_POWER_CONNECTED, 0)
-                elseif message[0] == C.AEVENT_POWER_DISCONNECTED then
-                    commandHandler(C.AEVENT_POWER_DISCONNECTED, 0)
-                elseif message[0] == C.AEVENT_DOWNLOAD_COMPLETE then
-                    commandHandler(C.AEVENT_DOWNLOAD_COMPLETE, 0)
-                end
-            end
-        end
-        if android.app.destroyRequested ~= 0 then
-            android.LOGI("Engine thread destroy requested!")
-            -- Do nothing, if this is set, we've already pushed an APP_CMD_DESTROY event that'll get handled in front.
-        end
-    elseif poll_state == C.ALOOPER_POLL_TIMEOUT then
-        return false, C.ETIME
-    elseif poll_state == C.ALOOPER_POLL_ERROR then
-        android.LOGE("Encountered a polling error!")
-        return
+function M.attach(backend, code)
+    if backend.bt_configurator then return end
+    local wait = backend.waitForEvent
+    local original_key, ki = find(wait, "keyEventHandler")
+    local original_motion, mi = find(wait, "motionEventHandler")
+    emit = find(original_key, "genEmuEvent")
+    virtual_key = code
+    local function filterKey(event)
+        local ok, handled = pcall(key, event)
+        if ok and handled then return 1 end
+        return original_key(event)
     end
-    -- NOTE: We never set callbacks, and we never call wake, so no need to check for ALOOPER_POLL_CALLBACK & ALOOPER_POLL_WAKE
-
-    if #inputQueue > 0 then
-        -- We generated some actionable events
-        return true, inputQueue
-    else
-        -- poll returned early, but without an event we actually use.
-        -- Back to Input:waitEvent to recompute the timeout
-        return false, C.EINTR
+    local function filterMotion(event)
+        local ok, handled = pcall(motion, event)
+        if ok and handled then return end
+        return original_motion(event)
     end
+    assert(debug.setupvalue(wait, ki, filterKey))
+    if not debug.setupvalue(wait, mi, filterMotion) then
+        debug.setupvalue(wait, ki, original_key)
+        error("Unable to install Android motion filter")
+    end
+    backend.bt_configurator = input
 end
 
-return input
+return M

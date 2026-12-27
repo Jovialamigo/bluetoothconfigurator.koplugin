@@ -4,7 +4,7 @@ Turn pages, adjust the frontlight and navigate KOReader with a Bluetooth gamepad
 
 [**Download the latest release**](https://github.com/Jovialamigo/bluetoothconfigurator.koplugin/releases/latest) · [Button layouts](#choosing-select-and-back) · [Menu controls](#menu-and-table-of-contents) · [Troubleshooting](#if-your-controller-is-not-working)
 
-This Android fork builds on [TitanDrive’s Bluetooth Configurator v2.2.7](https://github.com/titandrive/bluetoothconfigurator.koplugin/tree/e424771a3294d9a0be303f4e104bf2fc87db2c73). The [fork source and tests](https://github.com/Jovialamigo/bluetoothconfigurator.koplugin/tree/fixes/boox-input-updates) live on `fixes/boox-input-updates`. The plugin files on `main` are the original v2.2.7.
+This Android fork builds on [TitanDrive’s Bluetooth Configurator v2.2.7](https://github.com/titandrive/bluetoothconfigurator.koplugin/tree/e424771a3294d9a0be303f4e104bf2fc87db2c73). The `main` branch contains the [plugin source](bluetoothconfigurator.koplugin/), [tests](tests/) and [release build script](scripts/build-release.sh).
 
 ## Installation
 
