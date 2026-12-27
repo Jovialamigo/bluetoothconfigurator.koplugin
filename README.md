@@ -4,6 +4,7 @@ This is [Jovialamigo’s fork](https://github.com/Jovialamigo/bluetoothconfigura
 
 ### Changes in the fork
 
+- Version 2.3.1 adds the **Plugins** tab for windows that support gamepad navigation, including the gamepad build of Story Guide. This profile is independent of the KOReader menu.
 - Version 2.3.0 adds independent **Menu** and **Contents** tabs. Each has editable controller defaults. Existing reader and file manager bindings carry over.
 - Existing D-pad mappings survive first load. Hold a button assigned solely to increasing or decreasing brightness to repeat its configured step after 450 ms and every 180 ms thereafter. Release it to stop. Page turns and other actions fire once per press. A controller's hardware turbo mode may still send separate presses.
 - Assigning an occupied button offers **Swap** or **Move**. Cancel preserves the previous mapping. Separate keyboards can keep different actions for the same key.
@@ -51,7 +52,7 @@ Bluetooth Configurator is a KOReader plugin that lets you easily and intuitively
 
 ## Usage
 
-Open **Tools → Bluetooth Configurator**. The first tab is **Reader** when reading a book or **File Manager** when browsing. The **Menu** and **Contents** tabs are available from either screen. The checkmark identifies the profile you are editing.
+Open **Tools → Bluetooth Configurator**. The first tab is **Reader** when reading a book or **Files** when browsing. The **Menu**, **Contents** and **Plugins** tabs are available from either screen. The checkmark identifies the profile you are editing.
 
 - Tap **Add Binding** to create a new binding
 - Tap **"tap to set..."**. The plugin will begin listening for your controller, page turner, or keyboard.
@@ -78,6 +79,26 @@ The plugin switches profiles when a standard KOReader menu or the book's table o
 Use ↑ or ↓ to highlight a row. In the table of contents navigation starts at the current chapter when it is on screen. Without a focused item, the first press of A highlights the first row. Each press moves once. The brightness hold feature stays in the reading and file manager profiles.
 
 Tap an action under **Menu** or **Contents** to pick a navigation command. Choose **Nothing** to consume a button without acting. **Reset** restores just that tab after confirmation. A keyboard-mode controller needs its own captured keys in each tab. Confirmation dialogs, text fields, the bottom formatting panel and custom plugin windows may use their own controls.
+
+## Plugin windows and Story Guide
+
+Install both the controller plugin and a compatible build of Story Guide. To open the guide while reading, add a Reader binding to the Story Guide action, for example R2 on the 8BitDo Micro. The plugin leaves existing Reader bindings unchanged.
+
+Under **Plugins**, ↑ / ↓ move the focus, ← / → switch tabs, L1 / R1 turn pages, A selects, B goes back one level and Y closes the guide. The first press of A without a focused item highlights a choice. On a character card, use ↑ / ↓ to choose a relationship or an action. In a text viewer, the shoulders scroll and ↑ / ↓ select buttons. Input fields and confirmation dialogs retain their own controls.
+
+### Adding support to another KOReader plugin
+
+Implement `onGamepadNavigation(action)` on the window passed to `UIManager:show`. There is no dependency on Bluetooth Configurator and no global registration. For example, a paged list can handle these actions.
+
+```lua
+function MyList:onGamepadNavigation(action)
+    if action == "previous_page" then self:onPrev()
+    elseif action == "next_page" then self:onNext()
+    elseif action == "back" or action == "close" then self:onClose() end
+end
+```
+
+All nine commands are `previous`, `next`, `previous_tab`, `next_tab`, `previous_page`, `next_page`, `select`, `back` and `close`. Ignore unsupported commands. A bound press is consumed even when the handler returns nil. Navigation is delivered on the next UI tick only if the same window is still on top, ignoring toasts. Each new dialog must opt in separately. The handler should use its existing actions and update visible focus.
 
 ## Reader and file manager actions
 
@@ -108,7 +129,7 @@ Bindings are saved in KOReader's settings folder as `settings/bluetoothconfigura
 /sdcard/koreader/settings/bluetoothconfigurator.lua
 ```
 
-To back up or move your Bluetooth Configurator setup, copy that file to your backup location or onto another KOReader device. It contains the Reader and File Manager settings and any saved Menu and Contents overrides (`bindings_menu` and `bindings_toc`). A missing navigation profile uses the built-in defaults. An explicitly empty list stays empty.
+To back up or move your Bluetooth Configurator setup, copy that file to your backup location or onto another KOReader device. It contains the Reader and File Manager settings and any saved Menu, Contents and Plugins overrides (`bindings_menu`, `bindings_toc` and `bindings_plugins`). A missing navigation profile uses the built-in defaults. An explicitly empty list stays empty.
 
 When updating from older versions, Bluetooth Configurator automatically migrates any bindings previously stored in KOReader's global `settings.reader.lua` file into `settings/bluetoothconfigurator.lua`. After that migration, the dedicated `bluetoothconfigurator.lua` file is the one to back up.
 

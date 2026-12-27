@@ -122,6 +122,35 @@ return function(test, bridge, wait)
         ui:run()
         assert(not m.closed and not other.closed)
     end)
+    test("plugin profiles are opt-in, configurable and confined to the same foreground window", function()
+        local _, ui = fixture(false)
+        local panel = { actions = {} }
+        function panel:onGamepadNavigation(action) table.insert(self.actions, action) end
+        local bindings = Nav.context("plugins").default_bindings
+        local function base() return 7 end
+        local lookup = Nav.router(ui, base, {}, {}, bindings)
+        ui.stack = { panel, { toast = true } }
+        for _, code in ipairs{ 19, 20, 21, 22, 102, 103, 96, 97, 100 } do lookup(code, pad)() end
+        assert(#panel.actions == 0)
+        ui:run()
+        assert(table.concat(panel.actions, ",") ==
+            "previous,next,previous_tab,next_tab,previous_page,next_page,select,back,close")
+        assert(not lookup(19, {keyboard_type = 2}) and not lookup(99, pad))
+        lookup(97, pad)()
+        ui.stack = { panel, {} }
+        assert(lookup(97, pad) == 7)
+        ui:run()
+        assert(#panel.actions == 9)
+        ui.stack = {panel}
+        lookup = Nav.router(ui, base, {}, {}, {{keycode = 99, actions = {navigation = "close"}}})
+        assert(not lookup(97, pad))
+        lookup(99, pad)(); ui:run()
+        assert(panel.actions[10] == "close")
+        lookup(99, pad)()
+        ui.stack = { { onGamepadNavigation = panel.onGamepadNavigation } }
+        ui:run()
+        assert(#panel.actions == 10)
+    end)
     test("the Android pump queues one menu action per key or axis press and cancels holds", function()
         local m, ui, lookup = fixture(true)
         local previous = bridge.lookup

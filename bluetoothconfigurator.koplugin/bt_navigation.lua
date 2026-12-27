@@ -2,20 +2,10 @@
 local Bindings = require("bt_bindings")
 local M = {}
 
-local options = {
-    { "previous", "Previous item", 19 },
-    { "next", "Next item", 20 },
-    { "previous_page", "Previous page", 21, 102 },
-    { "next_page", "Next page", 22, 103 },
-    { "select", "Select", 96 },
-    { "back", "Back", 97 },
-    { "close", "Close", 100 },
-}
-
 function M.context(kind)
-    local toc = kind == "toc"
+    local toc, plugins = kind == "toc", kind == "plugins"
     local cfg = {
-        label = toc and "Table of Contents" or "Menu",
+        label = toc and "Table of Contents" or plugins and "Plugins" or "Menu",
         file_setting = "bindings_" .. kind,
         navigation = true,
         default_bindings = {},
@@ -28,12 +18,23 @@ function M.context(kind)
             table.insert(cfg.default_bindings, { keycode = code, scope = "controllers", actions = actions })
         end
     end
-    for _, option in ipairs(options) do add(unpack(option)) end
+    add("previous", "Previous item", 19)
+    add("next", "Next item", 20)
+    if plugins then
+        add("previous_page", "Previous page", 102)
+        add("next_page", "Next page", 103)
+    else
+        add("previous_page", "Previous page", 21, 102)
+        add("next_page", "Next page", 22, 103)
+    end
+    add("select", "Select", 96)
+    add("back", "Back", 97)
+    add("close", "Close", 100)
     if toc then
         add("toggle", "Expand / collapse", 99)
     else
-        add("previous_tab", "Previous tab", 104)
-        add("next_tab", "Next tab", 105)
+        add("previous_tab", "Previous tab", plugins and 21 or 104)
+        add("next_tab", "Next tab", plugins and 22 or 105)
     end
     return cfg
 end
@@ -49,6 +50,9 @@ local function current(ui)
     if not ui.topdown_widgets_iter then return end
     for top in ui:topdown_widgets_iter() do
         if not top.toast then
+            -- An opt-in hook on the foreground window only. Never traverse
+            -- arbitrary children or call an underlying plugin through a dialog.
+            if type(top.onGamepadNavigation) == "function" then return top, "plugins" end
             local menu = top
             if not isMenu(menu) then
                 menu = top[1]
@@ -137,9 +141,10 @@ local function navigate(menu, kind, action)
     end
 end
 
-function M.router(ui, base, menus, toc)
-    local profiles = { menu = menus, toc = toc }
-    local index = { menu = Bindings.index(menus), toc = Bindings.index(toc) }
+function M.router(ui, base, menus, toc, plugins)
+    local profiles = { menu = menus, toc = toc, plugins = plugins or {} }
+    local index = {}
+    for kind, rows_for_kind in pairs(profiles) do index[kind] = Bindings.index(rows_for_kind) end
     return function(code, info)
         local menu, kind = current(ui)
         if not menu then return base(code, info) end
@@ -150,7 +155,14 @@ function M.router(ui, base, menus, toc)
         -- queued before Close must never land in the book or a new dialog.
         return function()
             ui:nextTick(function()
-                if current(ui) == menu then navigate(menu, kind, action) end
+                local target, profile = current(ui)
+                if not action or target ~= menu or profile ~= kind then return end
+                if kind == "plugins" then
+                    local ok, err = pcall(menu.onGamepadNavigation, menu, action)
+                    if not ok then require("logger").warn("Gamepad navigation failed:", err) end
+                else
+                    navigate(menu, kind, action)
+                end
             end)
         end
     end

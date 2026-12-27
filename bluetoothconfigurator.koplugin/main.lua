@@ -198,6 +198,7 @@ local FILE_MANAGER_COMMON_ACTIONS = {
 local CONTEXTS = {
     menu = Navigation.context("menu"),
     toc = Navigation.context("toc"),
+    plugins = Navigation.context("plugins"),
     reader = {
         label = "Reader",
         setting = "bt_configurator_bindings_reader",
@@ -396,7 +397,7 @@ local function applyBindings(plugin)
     bridge.held = {}
     local context = plugin._active_context
     local base = Bindings.index(plugin._bindings_by_context[context] or {})
-    bridge.lookup = Navigation.router(UIManager, base, loadBindings("menu"), loadBindings("toc"))
+    bridge.lookup = Navigation.router(UIManager, base, loadBindings("menu"), loadBindings("toc"), loadBindings("plugins"))
     Device.input.event_map_adapter[ACTION] = function(ev)
         if ev.value > 0 then return Event:new(ACTION, context, ev.value) end
     end
@@ -1271,8 +1272,8 @@ function BluetoothTurner:showSettings(edit_context)
     end
 
     local tabs = {}
-    for _, context in ipairs{ self._active_context, "menu", "toc" } do
-        local label = context == "toc" and "Contents" or CONTEXTS[context].label
+    for _, context in ipairs{ self._active_context, "menu", "toc", "plugins" } do
+        local label = context == "toc" and "Contents" or context == "filemanager" and "Files" or CONTEXTS[context].label
         tabs[#tabs + 1] = {
             text = (edit_context == context and "✓ " or "") .. label,
             callback = function()
