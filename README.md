@@ -9,7 +9,8 @@ This is [Jovialamigo’s fork](https://github.com/Jovialamigo/bluetoothconfigura
 - Left-stick and D-pad directions share bindings. Right-stick directions are distinct from L2/R2. Axis state is tracked per Android device.
 - The plugin keeps the stock Android event pump, touchscreen and system keys. It routes mapped actions through KOReader's event adapter and widget tree. It does not replace UIManager.sendEvent. Some dialogs may take focus while open.
 - The filters require named Lua upvalues in the Android backend. If the interface changes, the settings screen reports that input is unavailable and the stock handlers remain active. This dependency is internal to KOReader.
-- The fork was exercised on KOReader v2026.07.1 in an Android 15 emulator using a virtual controller. The device list below is from upstream. Physical BOOX and controller testing of this fork is still pending.
+- On a BOOX Go 7 with 32 brightness steps, controller brightness changes use the Onyx light API without opening the system slider. This keeps D-pad presses and releases in KOReader. If the optional API is unavailable, the normal Android setter runs.
+- Tested with KOReader v2026.07.1 on a BOOX Go 7 with an 8BitDo Micro and a virtual controller, and in an Android 15 emulator. The device list below is from upstream.
 
 
 

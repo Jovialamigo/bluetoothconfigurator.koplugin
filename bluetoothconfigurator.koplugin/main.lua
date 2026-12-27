@@ -158,6 +158,9 @@ local function executeBinding(binding)
     if binding.actions and next(binding.actions) then
         local dispatcher = getDispatcher()
         dispatcher:init()
+        if binding.actions.increase_frontlight or binding.actions.decrease_frontlight then
+            return require("bt_onyx").execute(dispatcher, binding.actions, Device, UIManager)
+        end
         dispatcher:execute(binding.actions)
     end
 end

@@ -2,7 +2,7 @@
 local M = { directory = "bluetoothconfigurator.koplugin", limit = 2 * 1024 * 1024 }
 local required = {
     "_meta.lua", "main.lua", "input_android_patched.lua", "bt_bindings.lua",
-    "bluetooth_updater.lua", "bt_release.lua", "bt_http.lua",
+    "bluetooth_updater.lua", "bt_release.lua", "bt_http.lua", "bt_onyx.lua",
 }
 
 local function parts(v)

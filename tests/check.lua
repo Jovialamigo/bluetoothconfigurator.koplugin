@@ -97,6 +97,78 @@ test("axis hysteresis, per-controller state and independent right stick", functi
     assert(#events == 4 and events[1][2] == 22 and events[2][2] == 22)
     assert(events[3][2] == 21 and events[4][2] == 902)
 end)
+test("four separate D-pad taps fire four times, a held axis only once", function()
+    events = {}
+    adapter.reset()
+    backend.bt_configurator.lookup = function(code) return code end
+    for _ = 1, 4 do
+        for _, v in ipairs{ -1, -1, 0 } do wait{ id = 2, source = 0x01000010, [16] = v } end
+    end
+    assert(#events == 4 and events[4][2] == 19)
+end)
+
+test("Go 7 brightness writes retain focus, replace the toast and restore the stock setter", function()
+    local onyx = require("bt_onyx")
+    local android = require("android")
+    local native, stock, pending = {}, {}, false
+    local function original(value) stock[#stock + 1] = value end
+    android.setScreenBrightness = original
+    android.prop = { manufacturer = "ONYX", model = "Go7" }
+    local api = {
+        FindClass = function() return 1 end,
+        GetStaticMethodID = function(_, _, name, sig)
+            assert(name == "setLightValue" and sig == "(III)V")
+            return 2
+        end,
+        CallStaticVoidMethod = function(_, _, _, channel, value, flags)
+            assert(tonumber(channel) == 7 and tonumber(flags) == 0)
+            native[#native + 1] = tonumber(value)
+        end,
+        ExceptionCheck = function() return pending and 1 or 0 end,
+        ExceptionClear = function() pending = false end,
+        DeleteLocalRef = function() end,
+    }
+    android.app = { activity = {} }
+    android.jni = { context = function(_, _, fn) return fn{ env = { [0] = api } } end }
+    local power = { bright_diff = 32, fl_max = 100, fl_min = 0, fl_intensity = 50 }
+    function power:frontlightIntensity() return self.fl_intensity end
+    local device = { getPowerDevice = function() return power end }
+    local other = { toast = true }
+    local stack = { other }
+    local ui = {
+        getNthTopWidget = function() return stack[#stack] end,
+        close = function(_, item) assert(table.remove(stack) == item and item ~= other) end,
+    }
+    local dispatcher = {}
+    function dispatcher:execute(actions)
+        local next_level = power.fl_intensity + (actions.increase_frontlight or -actions.decrease_frontlight)
+        if next_level > 0 then power.fl_intensity = next_level end
+        android.setScreenBrightness(math.max(0, math.floor(next_level * 32 / 100)))
+        stack[#stack + 1] = { toast = true }
+    end
+    local function step(delta)
+        local actions = delta > 0 and { increase_frontlight = delta } or { decrease_frontlight = -delta }
+        onyx.execute(dispatcher, actions, device, ui)
+        assert(android.setScreenBrightness == original)
+    end
+    for _ = 1, 4 do step(3) end
+    for _ = 1, 4 do step(-3) end
+    assert(table.concat(native, ",") == "17,18,19,20,19,18,17,16" and #stock == 0)
+    assert(#stack == 2 and stack[1] == other)
+    power.fl_intensity = 0
+    step(3)
+    step(-3)
+    assert(native[9] == 1 and native[10] == 0)
+    pending = true
+    step(3)
+    assert(not pending and #stock == 1)
+    assert(not pcall(onyx.execute, { execute = function() error("dispatcher error") end }, {}, device, ui))
+    assert(android.setScreenBrightness == original)
+    android.prop.model = "other"
+    step(3)
+    assert(#native == 10 and #stock == 2)
+end)
+
 test("capture consumes the press and does not execute the old assignment", function()
     events = {}
     local captured
@@ -158,7 +230,7 @@ end)
 
 local function archive(extra)
     local content, entries = {}, {}
-    for _, name in ipairs{ "_meta", "main", "bt_release", "bt_http", "bt_bindings",
+    for _, name in ipairs{ "_meta", "main", "bt_onyx", "bt_release", "bt_http", "bt_bindings",
         "bluetooth_updater", "input_android_patched" } do
         local path = R.directory .. "/" .. name .. ".lua"
         local file = assert(io.open(path))
