@@ -49,7 +49,8 @@ end
 return function(test)
     local saved = {}
     for _, name in ipairs{ "confirmbox", "multiconfirmbox", "buttondialog", "textviewer", "infomessage",
-        "spinwidget", "doublespinwidget", "virtualkeyboard", "inputdialog" } do
+        "spinwidget", "doublespinwidget", "virtualkeyboard", "inputdialog",
+        "configdialog", "keyvaluepage", "bookmapwidget", "pagebrowserwidget", "bookstatuswidget", "skimtowidget" } do
         local path = "ui/widget/" .. name
         saved[path] = package.loaded[path] or false
         package.loaded[path] = { new = function(class, o) return setmetatable(o, class) end }
@@ -89,6 +90,21 @@ return function(test)
         press(96); assert(b.presses == 0)
         b.frame.invert = true
         press(96); assert(b.presses == 1)
+    end)
+    test("Micro bottom selects, right cancels and X remains a separate confirmation in PlayStation/Xbox layout", function()
+        local _, ui, _, _, ok = confirmation()
+        local micro = {id=43, vendor_id=0x2dc8, product_id=0x9020, sources=0x01000511}
+        local lookup = Nav.router(ui, function() end, {}, {}, {},
+            Nav.context("dialogs").default_bindings, nil, "playstation_xbox")
+        local function press(...)
+            for _, code in ipairs{...} do lookup(code,micro)(); ui:run() end
+        end
+        press(22,97)
+        assert(ui.stack[2].text:find("99") and ok.presses == 0)
+        press(96)
+        assert(#ui.stack == 1 and ok.presses == 0)
+        press(97,99)
+        assert(ok.presses == 1)
     end)
     test("a second controller cannot confirm the first controller's selection", function()
         local _, ui, press, _, ok, lookup = confirmation()
@@ -193,6 +209,237 @@ return function(test)
         press(100); assert(w.dismissed)
         function w:onGamepadNavigation(action) self.action = action end
         press(21); assert(w.action == "previous_tab")
+    end)
+    test("bottom menu focuses before applying, skips disabled controls, wraps tabs and rejects old layouts", function()
+        local w, ui, press, lookup = fixture("configdialog")
+        local function item() return {dimen = {x=0, y=12, w=8, h=10}} end
+        function w:onShowConfigPanel(i)
+            self.panel_index = i
+            self.selected = {x=i, y=3}
+            self.layout = {{item(), {enabled=false}, item()}, {item(), item()}, {item(), item()}}
+        end
+        w.FORCED_FOCUS = 4
+        function w:moveFocusTo(x, y, flag)
+            assert(flag == 4)
+            self.selected = {x=x, y=y}
+            return true
+        end
+        function w:onPress() self.pressed = self.layout[self.selected.y][self.selected.x] end
+        w:onShowConfigPanel(1)
+        press(96); assert(not w.pressed and w.selected.y == 1)
+        press(22); assert(w.selected.x == 3)
+        press(20,96); assert(w.pressed == w.layout[2][2])
+        w.pressed = nil
+        lookup(96, pad)()
+        w:onShowConfigPanel(2)
+        ui:run()
+        assert(not w.pressed and w.selected.y == 3)
+        press(103); assert(w.panel_index == 1)
+        press(102); assert(w.panel_index == 2)
+        press(20)
+        w.layout[1][1].dimen = nil
+        press(96); assert(not w.pressed)
+        w.skip_paint = true
+        press(103,97); assert(w.panel_index == 2 and not ui.stack[1])
+    end)
+    local function layout(w, rows)
+        w.layout, w.selected, w.FORCED_FOCUS = rows, {x=1,y=1}, 4
+        function w:moveFocusTo(x, y, flag)
+            assert(flag == 4 and self.layout[y][x])
+            self.selected = {x=x, y=y}
+            return true
+        end
+        function w:onPress() self.pressed = self.layout[self.selected.y][self.selected.x] end
+    end
+    test("details and statistics skip labels, activate only visible rows and reject queued selections", function()
+        local w, ui, press, lookup = fixture("keyvaluepage")
+        local active, truncated = {callback=function() end}, {is_truncated=true}
+        function active:onTap() self.opened = true end
+        function truncated:onTap() self.opened = true end
+        layout(w, {{{}}, {active}, {truncated}})
+        press(96); assert(w.selected.y == 2 and not active.opened)
+        press(96); assert(active.opened)
+        press(20,96); assert(truncated.opened)
+        lookup(96, pad)()
+        layout(w, {{active}})
+        active.opened = false
+        ui:run(); assert(not active.opened)
+        press(96); assert(not active.opened)
+    end)
+    test("calendar skips future dates, handles a partial week and changes months", function()
+        local w, ui, press = fixture("keyvaluepage")
+        local old = package.loaded.calendarview
+        package.loaded.calendarview = {}
+        setmetatable(w, package.loaded.calendarview)
+        local function date(day)
+            return {daynum=day, callback=function() end, onTap=function() w.opened=day end}
+        end
+        layout(w, {{date(1),date(2)}, {date(3),date(4),date(5),date(6),date(7),date(8),date(9)},
+            {date(10), {is_future=true}}})
+        function w:onPrevMonth() self.prev = true end
+        function w:onNextMonth() self.forward = true end
+        press(96); assert(not w.opened)
+        press(20,96); assert(w.opened == 8)
+        press(20,22,96); assert(w.opened == 1)
+        press(102,103,97); assert(w.prev and w.forward and not ui.stack[1])
+        package.loaded.calendarview = old
+    end)
+    test("statistics timeline opens a book or toggles its chart, without firing hold actions", function()
+        local w, _, press = fixture("keyvaluepage")
+        setmetatable(w, {})
+        w.reader_statistics, w.day_ts, w.book_items = {}, 123, {}
+        function w:refreshTimeline() end
+        function w:onNextPage() self.next_day = true end
+        function w:onPrevPage() self.prev_day = true end
+        local row = {item={callback=function() w.opened=true end, check_cb=function() end},
+            checkmark_widget={dimen={x=10,y=7}}}
+        function row:onTap(_, ges) assert(ges.pos.x == 10); w.checked = true end
+        layout(w, {{row}})
+        press(96,96); assert(w.opened and not w.checked)
+        press(99); assert(w.checked)
+        press(102,103); assert(w.prev_day and w.next_day)
+    end)
+    test("book status highlights before editing and never edits a read-only view", function()
+        local w, ui, press = fixture("bookstatuswidget")
+        local star = {dimen={x=1,y=1,w=20,h=20}}
+        layout(w, {{star}})
+        w.readonly = true
+        press(96,96); assert(not w.pressed)
+        w.readonly = false
+        press(96); assert(not w.pressed)
+        press(96,97); assert(w.pressed == star and not ui.stack[1])
+    end)
+    test("skim controls work without a hardware D-pad, ignoring spacers and disabled buttons", function()
+        local w, _, press = fixture("skimtowidget")
+        local a, b = button("Page"), button("+1")
+        w.skimto_frame = {{{a, {}, button("disabled", false)}, {}, {}, {}, {b}}}
+        press(96); assert(a.highlight and a.presses == 0)
+        press(20,96); assert(b.presses == 1)
+    end)
+    test("book details, map and page browser respect Back, Close and their own paging methods", function()
+        local w, ui, press = fixture("keyvaluepage")
+        function w:onCloseWithKey() self.returned = true end
+        function w:onPrevPage() self.prev = true end
+        function w:onNextPage() self.forward = true end
+        press(21,103,97)
+        assert(w.prev and w.forward and w.returned)
+        press(100); assert(not ui.stack[1])
+        for _, name in ipairs{"bookmapwidget", "pagebrowserwidget"} do
+            local map, _, send = fixture(name)
+            function map:onScrollRowDown() self.down = true end
+            function map:onScrollPageUp() self.up = true end
+            function map:onClose(all) self.all = all end
+            send(20,102,97); assert(map.down and map.up and map.all == false)
+            send(100); assert(map.all)
+        end
+    end)
+    local function pageView(name)
+        local w, ui, press = fixture(name)
+        function w:paintTo() end
+        function w:onTap(_, ges) self.tap = ges.pos end
+        function w:onScrollPageDown() self.scrolled = true end
+        function w:draw()
+            local rect
+            self:paintTo({paintBorder = function(_, x, y, width, height)
+                rect = {x=x, y=y, w=width, h=height}
+            end}, 0, 0)
+            return rect
+        end
+        local old = package.loaded["ui/geometry"]
+        package.loaded["ui/geometry"] = {new=function(_, d) return d end}
+        return w, ui, press, function() package.loaded["ui/geometry"] = old end
+    end
+    test("page browser skips blank thumbnails, validates recycled tiles and clears focus on paging", function()
+        local w, _, press, restore = pageView("pagebrowserwidget")
+        w.nb_cols, w.nb_grid_items, w.focus_page = 3, 6, 2
+        w.grid = {}
+        for i=1,6 do
+            local page
+            if i>=2 and i<=5 then page=i-1 end
+            w.grid[i] = {page_idx=page, dimen={x=(i-1)%3*40, y=math.floor((i-1)/3)*50,w=40,h=50}}
+        end
+        press(96); assert(not w.tap and w:draw().x == 80)
+        press(20); assert(w:draw().x == 40 and w:draw().y == 50)
+        press(21,96); assert(w.tap.x == 20 and w.tap.y == 75)
+        w.tap, w.grid[4].page_idx = nil, 33
+        assert(not w:draw())
+        press(96); assert(not w.tap)
+        press(103); assert(w.scrolled and not w:draw())
+        restore()
+    end)
+    test("book map selects only a visible page and drops focus after a touch scroll", function()
+        local w, _, press, restore = pageView("bookmapwidget")
+        w.focus_page, w.crop_height, w.title_bar_h = 5, 80, 10
+        w.cropping_widget = {_scroll_offset_y=40, dimen={x=0,y=10}}
+        w.vgroup = {}
+        for i=1,4 do
+            w.vgroup[i] = {start_page=i*3-2,end_page=i*3,pages_frame_offset_x=10,
+                getPageX=function(row,page,right) return (page-row.start_page+(right and 1 or 0))*20 end}
+        end
+        function w:getVGroupRowAtY(y)
+            local n = math.floor((y+self.cropping_widget._scroll_offset_y)/40)
+            return self.vgroup[n+1],n+1,n*40,40
+        end
+        press(96); assert(not w.tap and w:draw().x == 30)
+        press(22,20,96); assert(w.tap.x == 60 and w.tap.y == 70)
+        w.tap, w.cropping_widget._scroll_offset_y = nil, 80
+        assert(not w:draw())
+        press(96); assert(not w.tap)
+        restore()
+    end)
+    test("a partial first thumbnail row keeps its physical column and ignores replaced cells", function()
+        local w, _, press, restore = pageView("pagebrowserwidget")
+        w.nb_cols, w.nb_grid_items, w.focus_page = 3, 6, 1
+        w.grid = {{}, {}}
+        for i = 3, 6 do
+            w.grid[i] = {page_idx=i-2, dimen={x=(i-1)%3*40, y=math.floor((i-1)/3)*50,w=40,h=50}}
+        end
+        press(96,20)
+        assert(w:draw().x == 80 and w:draw().y == 50)
+        w.grid[6] = {page_idx=4, dimen=w.grid[6].dimen}
+        press(96)
+        assert(not w.tap and w:draw().y == 0)
+        restore()
+    end)
+    test("fallback closes only a dismissible foreground overlay, never the reader or a locked screen", function()
+        local _, ui, press, lookup = fixture("textviewer")
+        local w = {modal=true, dismissable=false}
+        function w:onClose() self.closed = true end
+        ui:show(w)
+        press(97,100); assert(not w.closed)
+        w.dismissable = true
+        press(96,20); assert(not w.closed)
+        lookup(100,pad)()
+        ui:show({})
+        ui:run()
+        assert(not w.closed)
+        ui:close(ui.stack[3])
+        press(97); assert(w.closed)
+        w.closed = nil
+        w.name = "ScreenSaverLock"
+        assert(lookup(97,pad) == 7)
+        w.name = "ReaderUI"
+        assert(lookup(100,pad) == 7)
+        w.name = nil
+        ui.stack = {w}
+        assert(lookup(97,pad) == 7 and not w.closed)
+    end)
+    test("fallback respects a window's own Back command and custom Dialogs bindings", function()
+        local _, ui, press, lookup = fixture("textviewer",
+            {{keycode=103, scope="controllers", actions={navigation="back"}}})
+        local path = "device/key"
+        local old = package.loaded[path]
+        package.loaded[path] = { new = function(_, k)
+            return { key=k, match=function(_, chord) return chord[1][1]==k end }
+        end }
+        local w = {key_events={Dismiss={{{"Back"}}}}}
+        function w:onKeyPress(key) self.key = key.key end
+        function w:onClose() self.closed = true end
+        ui:show(w)
+        assert(not lookup(97,pad))
+        press(103)
+        assert(w.key=="Back" and not w.closed)
+        package.loaded[path] = old
     end)
     for path, class in pairs(saved) do package.loaded[path] = class or nil end
 end

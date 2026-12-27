@@ -181,6 +181,7 @@ local READER_COMMON_ACTIONS = {
     { text = "Back",                actions = { back = true } },
     { text = "Toggle Frontlight",   actions = { toggle_frontlight = true } },
     { text = "Show Menu",           actions = { show_menu = true } },
+    { text = "Show Bottom Menu",    actions = { show_config_menu = true } },
 }
 
 local FILE_MANAGER_COMMON_ACTIONS = {
@@ -211,6 +212,7 @@ local CONTEXTS = {
             { keycode = 85, actions = { page_jmp = 1 } },
             { keycode = 87, actions = { page_jmp = -1 } },
             { keycode = 88, actions = { night_mode = true } },
+            { keycode = 99, scope = "controllers", actions = { show_menu = true } },
         },
     },
     filemanager = {
@@ -310,6 +312,17 @@ local function getSettings()
     return bt_settings
 end
 
+local LAYOUTS = {
+    playstation_xbox = "PlayStation/Xbox",
+    nintendo = "Nintendo",
+    original = "Original A/B",
+}
+
+local function navigationLayout()
+    local layout = getSettings():readSetting("navigation_layout")
+    return LAYOUTS[layout] and layout or "original"
+end
+
 local function copyBindings(bindings)
     local copy = {}
     for _, b in ipairs(bindings or {}) do
@@ -348,6 +361,18 @@ local function migrateSettings()
         end
     end
 
+    -- Preserve the Android A/B behaviour of every existing installation.
+    -- A new install starts with the bottom button for Select.
+    if not settings:readSetting("navigation_layout") and not settings:readSetting("dpad_cleaned") then
+        local fresh = true
+        for _, cfg in pairs(CONTEXTS) do
+            if settings:readSetting(cfg.file_setting) then fresh = false; break end
+        end
+        if fresh then
+            settings:saveSetting("navigation_layout", "playstation_xbox")
+            migrated = true
+        end
+    end
     if migrated then
         settings:saveSetting("dpad_cleaned", true)
         settings:flush()
@@ -420,7 +445,7 @@ local function applyBindings(plugin)
     local context = plugin._active_context
     local base = Bindings.index(plugin._bindings_by_context[context] or {})
     bridge.lookup = Navigation.router(UIManager, base, loadBindings("menu"), loadBindings("toc"),
-        loadBindings("plugins"), loadBindings("dialogs"), keycodeLabel)
+        loadBindings("plugins"), loadBindings("dialogs"), keycodeLabel, navigationLayout())
     Device.input.event_map_adapter[ACTION] = function(ev)
         if ev.value > 0 then return Event:new(ACTION, context, ev.value) end
     end
@@ -604,7 +629,7 @@ function BluetoothTurner:showInputDiagnostics(edit_context)
 
     local function buildReport()
         local status = listening and "LISTENING" or "STOPPED"
-        local hint = listening and "Hold B for 1.5 s and release to review." or "Use the Dialogs controls to review the report."
+        local hint = listening and "Hold Android B (97) for 1.5 s and release to review." or "Use the Dialogs controls to review the report."
         local report = "Plugin version: " .. PLUGIN_VERSION
             .. "\nStatus: " .. status .. " (" .. #events .. " event samples)\n" .. hint .. "\n\n"
             .. "CONTROLLER / DEVICE\n"
@@ -768,7 +793,7 @@ function BluetoothTurner:showInputDiagnostics(edit_context)
     UIManager:show(viewer)
 end
 
-function BluetoothTurner:showInfoPanel(edit_context)
+function BluetoothTurner:showInfoPanel(edit_context, position)
     local TitleBar = require("ui/widget/titlebar")
     local ButtonTable = require("ui/widget/buttontable")
     local CenterContainer = require("ui/widget/container/centercontainer")
@@ -797,10 +822,40 @@ function BluetoothTurner:showInfoPanel(edit_context)
         title = "Bluetooth Configurator",
     }
 
+    local layout = navigationLayout()
+    local function chooseLayout()
+        local picker
+        local function choice(id, hint)
+            return {{
+                text = (layout == id and "✓ " or "") .. LAYOUTS[id] .. " · " .. hint,
+                callback = function()
+                    UIManager:close(picker)
+                    if id == layout then return end
+                    local settings = getSettings()
+                    settings:saveSetting("navigation_layout", id)
+                    settings:flush()
+                    applyBindings(self)
+                    UIManager:close(panel)
+                    self:showInfoPanel(edit_context, {2, 1})
+                end,
+            }}
+        end
+        picker = require("ui/widget/buttondialog"):new{
+            title = "Select / Back in navigation",
+            buttons = {
+                choice("playstation_xbox", "Bottom / Right"),
+                choice("nintendo", "Right / Bottom"),
+                choice("original", "Android A / B"),
+            },
+        }
+        UIManager:show(picker)
+    end
+
     local button_table = ButtonTable:new{
         width = panel_w,
         buttons = {
             {{ text = "Version: " .. PLUGIN_VERSION .. " (fork)", callback = function() end }},
+            {{ text = "Button layout · " .. LAYOUTS[layout], callback = chooseLayout }},
             {{ text = "Check for Updates", callback = function() self:checkForUpdates() end }},
             {{ text = "Check for updates on wake: " .. (G_reader_settings:isFalse("bt_configurator_auto_update") and "Off" or "On"),
                callback = function()
@@ -889,7 +944,7 @@ function BluetoothTurner:showInfoPanel(edit_context)
             UIManager:close(panel)
             if action == "back" then self:showSettings(edit_context) end
         end,
-    })
+    }, position)
 end
 
 function BluetoothTurner:checkForUpdates()
@@ -929,6 +984,12 @@ function BluetoothTurner:showSettings(edit_context, position)
     local context_cfg = CONTEXTS[edit_context]
     local bindings = context_cfg.navigation and loadBindings(edit_context) or self._bindings_by_context[edit_context]
     local common_actions = context_cfg.common_actions
+    local pair = context_cfg.navigation and Navigation.layoutPair(bindings, navigationLayout())
+    local function keyLabel(i)
+        if pair and i == pair.bottom then return "Bottom button" end
+        if pair and i == pair.right then return "Right button" end
+        return bindingLabel(bindings[i])
+    end
 
     local dialog
 
@@ -958,7 +1019,7 @@ function BluetoothTurner:showSettings(edit_context, position)
         for _, option in ipairs(common_actions) do add(option.text, option.actions) end
         add("Nothing", {})
         picker = require("ui/widget/buttondialog"):new{
-            title = context_cfg.label .. " · " .. bindingLabel(binding),
+            title = context_cfg.label .. " · " .. keyLabel(row_index),
             buttons = choices,
         }
         UIManager:show(picker)
@@ -1280,8 +1341,12 @@ function BluetoothTurner:showSettings(edit_context, position)
         local function returnToKey()
             self:showSettings(edit_context, {row_index + 1, 1})
         end
+        local hint = "Press a button on your Bluetooth device..."
+        if pair and (row_index == pair.bottom or row_index == pair.right) then
+            hint = hint .. "\nCustom bindings use Android button codes in this tab."
+        end
         msg = InfoMessage:new{
-            text = "Press a button on your Bluetooth device...",
+            text = hint,
             timeout = 10,
             dismiss_callback = function()
                 bridge.capture_callback = nil
@@ -1346,7 +1411,7 @@ function BluetoothTurner:showSettings(edit_context, position)
         end
         buttons[#buttons + 1] = {
             {
-                text = bindingLabel(binding),
+                text = keyLabel(idx),
                 width = col_key,
                 callback = function()
                     UIManager:close(dialog)
@@ -1368,7 +1433,7 @@ function BluetoothTurner:showSettings(edit_context, position)
                 callback = removeBinding,
                 gamepad_callback = function()
                     UIManager:show(require("ui/widget/confirmbox"):new{
-                        text = "Remove " .. bindingLabel(binding) .. " from " .. context_cfg.label .. "?",
+                        text = "Remove " .. keyLabel(idx) .. " from " .. context_cfg.label .. "?",
                         ok_text = "Remove",
                         ok_callback = removeBinding,
                     })

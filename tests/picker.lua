@@ -5,7 +5,10 @@ return function(test)
     local ui = require("ui/uimanager")
     local device = require("device")
     local dispatcher = require("dispatcher")
-    local instance = setmetatable({ ui = { document = {} }, _bindings_by_context = {} }, { __index = plugin })
+    local instance = setmetatable({
+        ui = { document = {}, menu = {registerToMainMenu=function() end} },
+        _bindings_by_context = {},
+    }, { __index = plugin })
     local buttons
     function ui:show(w) table.insert(self._window_stack, { widget = w }) end
     function ui:getNthTopWidget() return self._window_stack[#self._window_stack].widget end
@@ -28,6 +31,10 @@ return function(test)
         if t.buttons then
             buttons = t.buttons
             t.buttons_layout = {}
+            if class == package.loaded["ui/widget/buttondialog"] then
+                t.buttontable = {buttons=t.buttons, buttons_layout=t.buttons_layout}
+                function t:onClose() ui:close(self) end
+            end
             for y, row in ipairs(buttons) do
                 t.buttons_layout[y] = {}
                 for x, entry in ipairs(row) do
@@ -316,6 +323,44 @@ return function(test)
         assert(buttons[1][5].text == "✓ Dialogs")
         send(99,100)
         assert(#ui._window_stack == 0)
+        G_reader_settings = saved
+    end)
+    test("switching layouts from the pad updates Dialogs immediately and preserves the underlying profiles", function()
+        local saved = G_reader_settings
+        G_reader_settings = {isFalse=function() return false end}
+        local store = start()
+        local originals = {}
+        for key, value in pairs(store) do originals[key] = value end
+        local function open()
+            send(99,20,20,96)
+            assert(ui:getNthTopWidget().title == "Select / Back in navigation")
+        end
+        open()
+        assert(buttons[3][1].text:find("✓ Original",1,true))
+        send(97)
+        assert(not store.navigation_layout)
+        send(96,20,20,96)
+        assert(store.navigation_layout == "nintendo" and highlighted(2,1))
+        send(96) -- standard Android A is now Back
+        assert(buttons[1][1].text == "✓ Reader")
+        send(102)
+        assert(buttons[8][1].text == "Right button" and buttons[8][2].text == "Select")
+        assert(buttons[9][1].text == "Bottom button" and buttons[9][2].text == "Back")
+        send(99,20,20,97,20,97)
+        assert(store.navigation_layout == "playstation_xbox")
+        send(97)
+        assert(buttons[8][1].text == "Bottom button" and buttons[9][1].text == "Right button")
+        send(100)
+        ui._window_stack = {}
+        instance:init()
+        instance:showSettings()
+        open()
+        assert(buttons[1][1].text:find("✓ PlayStation/Xbox",1,true))
+        send(19,96,97)
+        assert(store.navigation_layout == "original")
+        for key, value in pairs(originals) do assert(store[key] == value, key) end
+        assert(not store.bindings_dialogs)
+        store.navigation_layout = nil
         G_reader_settings = saved
     end)
     test("diagnostics stop only on a sustained B release from the same controller", function()

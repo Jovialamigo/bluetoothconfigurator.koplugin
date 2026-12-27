@@ -47,6 +47,133 @@ local function fixture(toc, menu_rows, toc_rows)
 end
 
 return function(test, bridge, wait)
+    local micro = {id=43, vendor_id=0x2dc8, product_id=0x9020, sources=0x01000511, keyboard_type=1}
+    local function layoutRouter(ui, layout, base, bindings)
+        local function profile(kind) return bindings or Nav.context(kind).default_bindings end
+        return Nav.router(ui, base or function() return 7 end, profile("menu"), profile("toc"),
+            profile("plugins"), profile("dialogs"), nil, layout)
+    end
+    test("physical Select and Back work on the Micro and standard Android pads in the same session", function()
+        local _, ui = fixture(false)
+        local panel = { actions={} }
+        function panel:onGamepadNavigation(action) self.actions[#self.actions+1] = action end
+        ui.stack = {panel}
+        for _, layout in ipairs{"playstation_xbox","nintendo","original","unknown"} do
+            local lookup = layoutRouter(ui, layout)
+            for _, device in ipairs{micro, pad, {sources=0x401,vendor_id=0x2dc8,product_id=1}} do
+                local bottom = device == micro and 97 or 96
+                local select_code = 96
+                if layout == "playstation_xbox" then select_code = bottom end
+                if layout == "nintendo" then select_code = 193 - bottom end
+                panel.actions = {}
+                for _, code in ipairs{select_code, 193-select_code, 100} do lookup(code,device)() end
+                ui:run()
+                assert(table.concat(panel.actions,",") == "select,back,close")
+            end
+        end
+    end)
+    test("Menu, Contents and inherited file controls switch together while explicit Files and Reader win", function()
+        local m, ui = fixture(true)
+        local function base(code) if code == 97 then return 42 end end
+        local lookup = layoutRouter(ui, "playstation_xbox", base)
+        local function press(code) lookup(code,micro)(); ui:run() end
+        press(20); press(97)
+        assert(m.chosen == m.item_table[2])
+        m.ui = nil
+        press(96); assert(m.closed)
+        m.name = "filemanager"
+        m.ui = { file_chooser=m }
+        function m:onFolderUp() self.up = true end
+        ui.stack = {m.ui}
+        assert(lookup(97,micro) == 42)
+        press(96); assert(m.up)
+        ui.stack = {}
+        assert(lookup(97,micro) == 42 and not lookup(96,micro))
+    end)
+    test("layout changes preserve custom pairs, removed keys, Nothing, and keyboard mappings", function()
+        local _, ui = fixture(false)
+        local panel = {}
+        function panel:onGamepadNavigation(action) self.action = action end
+        ui.stack = {panel}
+        local keyboard = {keyboard_type=2,name="Keys",vendor_id=10,product_id=11}
+        local a = {keycode=96,scope="controllers",actions={navigation="select"}}
+        local b = {keycode=97,scope="controllers",actions={navigation="back"}}
+        local specific = {keycode=96,scope="device",device=keyboard,actions={navigation="close"}}
+        local function send(rows, code, device)
+            local lookup = layoutRouter(ui, "playstation_xbox", nil, rows)
+            panel.action = nil
+            local dispatch = lookup(code,device or micro)
+            if dispatch then dispatch(); ui:run() end
+            return panel.action
+        end
+        assert(send({a,b,specific},96,keyboard) == "close")
+        assert(send({a,b,specific},96) == "back")
+        assert(send({a},96) == "select" and not send({},97))
+        b.actions = {}
+        assert(send({a,b},96) == "select" and not send({a,b},97))
+        b.actions.navigation = "previous_tab"
+        assert(send({a,b},97) == "previous_tab" and send({a,b},96) == "select")
+        a.actions.navigation, b.actions.navigation = "back","select"
+        assert(send({a,b},97,pad) == "select" and send({a,b},96,pad) == "back")
+    end)
+    test("Micro Select first highlights the current chapter without jumping, even after a redraw", function()
+        local m, ui = fixture(true)
+        m.item_table.current = 2
+        local lookup = layoutRouter(ui, "playstation_xbox")
+        local function press() lookup(97, micro)(); ui:run() end
+        press()
+        assert(not m.chosen and m.selected.y == 4)
+        m:rebuild(1)
+        press()
+        assert(not m.chosen and m.selected.y == 4)
+        press()
+        assert(m.chosen == m.item_table[2])
+    end)
+    test("TOC Toggle needs visible focus, and off-screen chapters fall back to the first row", function()
+        local m, _, _, press = fixture(true)
+        local calls = 0
+        m.item_table[1].state = { callback = function() calls = calls + 1 end }
+        press(99); assert(calls == 0 and m.selected.y == 3)
+        press(99); assert(calls == 1)
+        m:rebuild(2)
+        press(96); assert(not m.chosen and m.selected.y == 3)
+        press(96); assert(m.chosen == m.item_table[3])
+    end)
+    test("Back from a collection uses Return in both views, while Close and History dismiss", function()
+        for _, mode in ipairs{"list", "mosaic"} do
+            local m, _, _, press = fixture(false)
+            m.display_mode_type, m.name, m.paths = mode, "collections", {true}
+            function m:onReturn() self.returns = (self.returns or 0) + 1 end
+            press(97)
+            assert(m.returns == 1 and not m.closed)
+            press(100)
+            assert(m.returns == 1 and (m.closed or m.all))
+            m.closed, m.name = false, "history"
+            press(97); assert(m.closed and m.returns == 1)
+        end
+    end)
+    test("return from a collection restores controller focus to the matching item", function()
+        local m, ui, _, press = fixture(false)
+        local parent = fixture(false)
+        parent.item_table[2].name = "favorites"
+        m.name, m.path, m.paths, m._manager = "collections", "favorites", {true}, {}
+        function m:onReturn()
+            self._manager.coll_list = parent
+            ui.stack = {parent}
+        end
+        press(97); press(96)
+        assert(parent.chosen == parent.item_table[2])
+    end)
+    test("a queued TOC choice cannot activate a row rebuilt during a touch page change", function()
+        local m, ui, lookup, press = fixture(true)
+        press(96)
+        lookup(96, pad)()
+        m:rebuild(2)
+        ui:run()
+        assert(not m.chosen)
+        press(96)
+        assert(not m.chosen and m.selected.y == 3)
+    end)
     test("TOC starts at the current chapter, crosses pages and selects the highlighted chapter", function()
         local m, _, _, press = fixture(true)
         press(20)
@@ -178,6 +305,98 @@ return function(test, bridge, wait)
         end
         return m, ui, lookup, press
     end
+    local function pathChooser()
+        local m, ui = browser()
+        local path = "ui/widget/pathchooser"
+        local old = package.loaded[path]
+        local class = {}
+        package.loaded[path] = class
+        setmetatable(m, class)
+        m.name, m.select_file, m.select_directory = nil, true, true
+        m.item_table[2].path = "/books/."
+        m.item_table[3].is_file = true
+        function m:onMenuHold(item) self.held = item end
+        ui.stack[2] = m
+        local lookup = layoutRouter(ui, "playstation_xbox", function() error("leaked to Reader or Files") end)
+        local function press(...)
+            for _, code in ipairs{...} do lookup(code, micro)(); ui:run() end
+        end
+        return m, ui, lookup, press, function() package.loaded[path] = old end
+    end
+    test("PathChooser uses Dialogs, separates browsing from choosing, and never invokes Reader bindings", function()
+        local m, _, lookup, press, restore = pathChooser()
+        assert(not lookup(105, micro))
+        press(97); assert(not m.chosen and not m.held)
+        press(97); assert(m.held == m.item_table[2])
+        press(20,97); assert(m.held == m.item_table[3])
+        press(20,97); assert(m.chosen == m.item_table[4])
+        press(99); assert(m.held == m.item_table[4])
+        press(103,97); assert(m.chosen.path == "E")
+        press(96); assert(m.closed and not m.up)
+        m.closed = false
+        press(100); assert(m.closed and not m.ui.menu.opened)
+        restore()
+    end)
+    test("PathChooser respects type restrictions, blocked parents, changed folders and modal overlays", function()
+        local m, ui, lookup, press, restore = pathChooser()
+        m.select_file, m.select_directory = false, false
+        press(99,99,20,97,99)
+        assert(not m.held and not m.chosen)
+        press(19,19,99); assert(not m.held)
+        press(97); assert(m.chosen.is_go_up)
+        m.chosen = nil
+        lookup(97,micro)()
+        m:rebuild(2)
+        ui:run(); assert(not m.chosen)
+        press(20)
+        lookup(97,micro)()
+        ui.stack[3] = { modal=true, onClose=function() end }
+        ui:run(); assert(not m.chosen)
+        restore()
+    end)
+    test("PathChooser Back retraces a subfolder, restores focus and dismisses at the start", function()
+        local m, _, _, press, restore = pathChooser()
+        m.path = "/books"
+        function m:onMenuSelect(entry)
+            self.path = entry.path
+            self:rebuild(2)
+        end
+        function m:onFolderUp()
+            self.path = "/books"
+            self:rebuild(1)
+        end
+        press(20,20,20,97)
+        assert(m.path == "C")
+        press(96)
+        assert(not m.closed and m.path == "/books")
+        press(97)
+        assert(m.path == "C")
+        press(96,96)
+        assert(m.closed)
+        restore()
+    end)
+    test("PathChooser uses custom Dialogs bindings and preserves Nothing and Nintendo layout", function()
+        local m, ui, _, _, restore = pathChooser()
+        local rows = Nav.context("dialogs").default_bindings
+        table.insert(rows, {keycode=104,scope="controllers",actions={}})
+        local lookup = Nav.router(ui, function() error("leak") end, {}, {}, {}, rows, nil, "nintendo")
+        local function press(code) lookup(code,micro)(); ui:run() end
+        press(104); press(96); assert(not m.held)
+        press(96); assert(m.held == m.item_table[2])
+        press(97); assert(m.closed)
+        restore()
+    end)
+    test("touch navigation to an unrelated folder discards the picker trail", function()
+        local m, _, _, press, restore = pathChooser()
+        m.path = "/books"
+        function m:onMenuSelect(entry) self.path = entry.path end
+        press(20,20,20,97)
+        assert(m.path == "C")
+        m.path = "/elsewhere"
+        press(96)
+        assert(m.closed and not m.up)
+        restore()
+    end)
     test("Files with no overrides navigates the root list, opens the focused entry and never closes KOReader", function()
         local m, _, lookup, press = browser()
         assert(not lookup(20, {keyboard_type=2}))
@@ -209,6 +428,51 @@ return function(test, bridge, wait)
         press(22,20,96); assert(m.chosen.path == "D")
         press(103,96); assert(m.page == 2 and m.chosen.path == "E")
         press(22,96); assert(m.chosen.path == "F")
+    end)
+    test("History and collection mosaics navigate file entries across columns, short rows and pages", function()
+        local m, ui, lookup, press = fixture(false)
+        m.display_mode_type, m.nb_cols = "mosaic", 3
+        function m:rebuild(page)
+            self.page = page
+            self.layout = { {{}} }
+            for i = 1, (page == 1 and 5 or 1) do
+                if i % 3 == 1 then self.layout[#self.layout + 1] = {} end
+                table.insert(self.layout[#self.layout], {menu=self, entry={file=(page-1)*5+i}})
+            end
+        end
+        m:rebuild(1)
+        press(20); press(22); press(96)
+        assert(m.chosen.file == 2 and m.pos.x == 0.5)
+        press(22); press(20); press(96)
+        assert(m.chosen.file == 5)
+        press(103); press(96)
+        assert(m.chosen.file == 6)
+        press(102); press(21); press(96)
+        assert(m.chosen.file == 4)
+        lookup(96, pad)()
+        m:rebuild(2)
+        ui:run()
+        assert(m.chosen.file == 4)
+        press(97); assert(m.closed)
+        m.closed = false
+        press(100); assert(m.closed)
+    end)
+    test("Menu X switches only the active reader menu to a single formatting panel", function()
+        local m, _, _, press = fixture(false)
+        local path = "apps/reader/readerui"
+        local saved = package.loaded[path]
+        local config = {}
+        function config:onShowConfigMenu()
+            assert(m.closed and not self.config_dialog)
+            self.config_dialog = {}
+        end
+        local book = {menu = {}, config = config}
+        package.loaded[path] = { instance = book }
+        press(99); assert(not m.closed and not config.config_dialog)
+        book.menu.menu_container = m.show_parent
+        press(99); assert(m.closed and config.config_dialog)
+        press(99)
+        package.loaded[path] = saved
     end)
     test("the Android pump queues one menu action per key or axis press and cancels holds", function()
         local m, ui, lookup = fixture(true)

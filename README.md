@@ -4,6 +4,9 @@ This is [Jovialamigo’s fork](https://github.com/Jovialamigo/bluetoothconfigura
 
 ### Changes in the fork
 
+- Version 2.4.5 separates chapter focus from chapter jumps, restores Back in Collections and supports file and folder pickers. Use the **Dialogs** bindings to select controls in book details, statistics, the calendar, book status, skimming, the book map and the page browser.
+- Version 2.4.4 adds a shared **Button layout** setting for Select and Back. Switch between Nintendo and PlayStation/Xbox without changing your reading shortcuts.
+- Version 2.4.3 adds controller navigation in the bottom formatting panel and cover grids in History and Collections. Back and Close work in book details, the book map, the page browser and additional windows with a native return action.
 - Version 2.4.2 adds navigation in the file browser. Explicit Files bindings take priority over the shared Menu controls.
 - Version 2.4.1 adds gamepad controls to the configurator, including binding edits, action selection and the input report. It uses the existing **Dialogs** profile.
 - Version 2.4.0 adds a **Dialogs** tab. Standard KOReader dialogs in other plugins work without changes to those plugins.
@@ -65,6 +68,22 @@ Open **Tools → Bluetooth Configurator**. The first tab is **Reader** when read
 
 Bindings are saved automatically. Each profile can assign the same button to a different action.
 
+## Choosing Select and Back
+
+Open **Tools → Bluetooth Configurator → ⚙ → Button layout**. From the bindings screen, the default X shortcut opens the same settings panel. Select a layout with the current controls. The new controls take effect immediately, including in the configurator.
+
+| Layout | Select | Back | 8BitDo Micro in D mode |
+| --- | --- | --- | --- |
+| PlayStation/Xbox | Bottom button (× or A) | Right button (○ or B) | B selects, A goes back |
+| Nintendo | Right button | Bottom button | A selects, B goes back |
+| Original A/B | Android A (96) | Android B (97) | A selects, B goes back |
+
+New installations start with PlayStation/Xbox. Existing settings without a layout keep Original A/B. The preference is stored in `navigation_layout` in the plugin settings file. The examples below use A for Select and B for Back in Original A/B mode.
+
+The layout applies to the default Select/Back pair in **Menu**, **Contents**, **Plugins** and **Dialogs**, including inherited file navigation. The tabs show the physical buttons when a positional layout is active. Customizing or removing either button in a tab makes that pair use the tab's explicit Android codes. Resetting that tab restores the layout. **Reader**, explicit **Files** bindings, keyboard shortcuts, the separate **Confirm** action and raw input diagnostics keep their original codes.
+
+The plugin recognizes the 8BitDo Micro tested on BOOX (vendor `2dc8`, product `9020`) with Android B at the bottom. It assumes Android A at the bottom on other models. For a controller with a different mapping, choose **Original A/B** or assign the two keys directly in the relevant tabs.
+
 ## Using a gamepad in Bluetooth Configurator
 
 Open **Tools → Bluetooth Configurator** or assign the **Bluetooth Configurator** action in Reader or Files. The settings window, information panel and action picker follow your **Dialogs** bindings. With the defaults, press ↓, → four times and A to open **Dialogs** from a freshly opened settings window.
@@ -91,6 +110,12 @@ The main file browser uses **Menu** navigation for buttons without a **Files** a
 
 Use ↑ and ↓ to highlight books or folders. The first ↓ skips the parent shortcut when possible. A opens the highlighted item. With no highlight, A only focuses an item. B goes up one folder, respecting the home folder lock. Y opens the main menu. L1 and R1 change pages. In list view ← and → also page through the directory. In a cover grid, ← and → move between covers. These controls apply to the foreground file browser only.
 
+## Reader menus and formatting
+
+With the defaults, press X while reading to open the upper menu. Press X again in that menu to switch to the bottom formatting panel. Saved profiles keep all their existing bindings, including **Nothing**. To enable these shortcuts in saved profiles, assign **Show Menu** to X in **Reader** and **Show bottom menu in book** to X in **Menu**. The second shortcut works only in the reader's main menu. You can also bind **Show Bottom Menu** directly in **Reader**.
+
+The formatting panel follows **Dialogs**. Use ↑ / ↓ for rows, ← / → for controls in a row, and L1 / R1 for tabs. A highlights a control first if needed. Press A on a highlighted control to apply it using KOReader's own selection handler. Rebuilding the panel can reset focus. B or Y closes the panel. Changes take effect as they do with touch.
+
 ## Menu and table of contents
 
 The plugin switches profiles when a standard KOReader menu or the book's table of contents comes to the front. Closing it restores the previous controls. For example, assign **Y** to **Table of Contents** under **Reader** to open the list with Y and close it with Y again.
@@ -102,10 +127,12 @@ The plugin switches profiles when a standard KOReader menu or the book's table o
 | A | Select | Go to chapter |
 | B | Back one level, close at the root | Close |
 | Y | Close all menu levels | Close |
-| X | Unassigned | Expand or collapse a section |
+| X | Switch from the reader's upper menu to formatting | Expand or collapse a section |
 | L2 / R2 | Previous / next tab in the main menu | Unassigned |
 
-Use ↑ or ↓ to highlight a row. In the table of contents navigation starts at the current chapter when it is on screen. Without a focused item, the first press of A highlights the first row. Each press moves once. The brightness hold feature stays in the reading and file manager profiles.
+Use ↑ or ↓ to highlight a row. In the table of contents navigation starts at the current chapter when it is on screen. With no highlight, A focuses the current chapter if visible, otherwise the first available row. A second press opens it. X also requires a highlighted chapter before it can expand or collapse a section. Each press moves once. The brightness hold feature stays in the reading and file manager profiles.
+
+History and Collections use **Menu**. In the cover grid, ← and → move between covers, ↑ and ↓ move between rows, and L1 and R1 change pages. A opens the highlighted entry. In a collection, B follows the return arrow to the list of collections and restores focus. Y dismisses the collection. In History both B and Y dismiss the view.
 
 Tap an action under **Menu** or **Contents** to pick a navigation command. Choose **Nothing** to consume a button without acting. **Reset** restores just that tab after confirmation. A keyboard-mode controller needs its own captured keys in each tab.
 
@@ -124,7 +151,25 @@ Tap an action under **Menu** or **Contents** to pick a navigation command. Choos
 
 In standard confirmation boxes (`ConfirmBox` and `MultiConfirmBox`), A initially highlights Cancel. Use → to move to another choice, press A, then press X within five seconds. The prompt shows your configured Confirm button. To cancel the prompt, press B or wait. If Confirm is unassigned, use touch. Ordinary buttons outside these two classes can run their actions directly.
 
-Supported windows include `ButtonDialog`, `TextViewer`, `SpinWidget`, `DoubleSpinWidget` and persistent `InfoMessage` notices. In `InputDialog`, use the buttons below the text field. Back uses the dialog's own close command when available. Typing still requires touch or a keyboard. Custom controls, the bottom formatting panel and touch gestures may require touch. There is no virtual cursor.
+Supported windows include `ButtonDialog`, `TextViewer`, `SpinWidget`, `DoubleSpinWidget` and persistent `InfoMessage` notices. In `InputDialog`, use the buttons below the text field. Typing still requires touch or a keyboard.
+
+### File and folder pickers
+
+A modal file or folder picker uses **Dialogs**, including when opened from Files. ↑ / ↓ highlight entries. ← / → and L1 / R1 change pages. A enters a folder. On a file or the current-folder row, A opens the standard Choose dialog if that type of selection is allowed. X requests the same dialog for a highlighted folder or file. B goes back through folders entered with the controller and dismisses the picker at the starting level. Y dismisses the picker directly. Pickers keep KOReader's file filters and confirmation step.
+
+### Book and statistics screens
+
+| Screen | Dialogs controls |
+| --- | --- |
+| Book information and reading statistics | ↑ / ↓ highlight rows with tap actions or truncated text. A activates a highlighted row. ← / → or L1 / R1 change pages. B follows a return arrow where available. |
+| Calendar | Use the D-pad to select a date and A to open its timeline. L1 / R1 switch months. Future dates are skipped. |
+| Daily timeline | ↑ / ↓ highlight a book. A opens its statistics. X toggles its chart. L1 / R1 change pages or days. |
+| Book status and skimming | Move between enabled controls with the D-pad. A activates the focused control. Read-only status screens stay read-only. |
+| Book map and page browser | ↑ / ↓ scroll rows and ← / → page until A highlights a page. Then use the D-pad to move the frame and A to open the page using KOReader's tap behavior. L1 / R1 clear the frame and page through the view. B returns one level. Y closes the linked views. |
+
+The reading progress summary is a display-only screen. Use Back or Close to leave it. Text entry and long-press actions such as resetting statistics still require other input.
+
+For other overlays, the plugin can use the foreground window's own Back or close handler. It never forces a window off the stack. Windows without a suitable handler, custom controls and gestures may still require touch. There is no virtual cursor.
 
 ## Plugin windows and Story Guide
 

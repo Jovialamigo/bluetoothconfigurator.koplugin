@@ -285,9 +285,47 @@ test("first load keeps all D-pad rows, legacy actions, system keys and UI dispat
     instance:init()
     assert(#store.bindings_reader == 4 and rows[4].actions.page_jmp == 1)
     assert(backend.bt_configurator.lookup(22, pad) == 4)
+    assert(not backend.bt_configurator.lookup(99, pad))
     assert(input.input == backend and ui.sendEvent == original and input.event_map[10001] == "OutOfSS")
     instance:onCloseDocument()
     assert(not backend.bt_configurator.lookup(22, pad))
+    store.bindings_reader = nil
+    local old_settings = G_reader_settings
+    G_reader_settings = store
+    instance:init()
+    G_reader_settings = old_settings
+    local index = backend.bt_configurator.lookup(99, pad)
+    assert(instance._bindings_by_context.reader[index].actions.show_menu)
+    assert(not backend.bt_configurator.lookup(99, keyboard))
+    store.bindings_reader = {{ keycode = 99, scope = "controllers", actions = {} }}
+    instance:init()
+    assert(not next(instance._bindings_by_context.reader[1].actions))
+    instance:onCloseDocument()
+end)
+
+test("only a clean installation defaults to PlayStation/Xbox, older profiles keep Android codes", function()
+    local store = require("luasettings"):open()
+    local saved, previous = G_reader_settings, {}
+    for k,v in pairs(store) do
+        if type(v) ~= "function" then previous[k],store[k] = v,nil end
+    end
+    local plugin = require("main")
+    local instance = setmetatable({ ui = { document = {}, menu = { registerToMainMenu = function() end } } },
+        { __index = plugin })
+    G_reader_settings = {readSetting=function() end}
+    store.bindings_toc = {}
+    instance:init()
+    assert(not store.navigation_layout)
+    store.bindings_toc = nil
+    instance:init()
+    assert(store.navigation_layout == "playstation_xbox")
+    store.navigation_layout = "nintendo"
+    instance:init()
+    assert(store.navigation_layout == "nintendo")
+    store.navigation_layout = nil
+    for k,v in pairs(previous) do store[k] = v end
+    G_reader_settings = saved
+    instance:onCloseDocument()
 end)
 
 test("brightness holds repeat through the UI until release, cancel, limit or focus loss", function()
@@ -397,7 +435,7 @@ end)
 
 local function archive(extra, omit)
     local content, entries = {}, {}
-    for _, name in ipairs{ "_meta", "main", "bt_onyx", "bt_release", "bt_http", "bt_bindings", "bt_navigation", "bt_dialogs",
+    for _, name in ipairs{ "_meta", "main", "bt_onyx", "bt_release", "bt_http", "bt_bindings", "bt_navigation", "bt_dialogs", "bt_pages",
         "bluetooth_updater", "input_android_patched" } do
         local path = R.directory .. "/" .. name .. ".lua"
         local file = assert(io.open(path))
@@ -418,7 +456,7 @@ local function archive(extra, omit)
     }
 end
 test("updates must include the menu and dialog navigation modules", function()
-    for _, name in ipairs{ "bt_navigation", "bt_dialogs" } do
+    for _, name in ipairs{ "bt_navigation", "bt_dialogs", "bt_pages" } do
         local files, err = R.readArchive(archive(nil, name), meta.version)
         assert(not files and err == "Missing " .. name .. ".lua")
     end

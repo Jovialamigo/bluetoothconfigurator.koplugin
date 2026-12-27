@@ -40,6 +40,7 @@ function M.context(kind)
     elseif toc then
         add("toggle", "Expand / collapse", 99)
     else
+        if not plugins then add("formatting", "Show bottom menu in book", 99) end
         add("previous_tab", "Previous tab", plugins and 21 or 104)
         add("next_tab", "Next tab", plugins and 22 or 105)
     end
@@ -55,7 +56,8 @@ end
 
 local function current(ui)
     if not ui.topdown_widgets_iter then return end
-    for top in ui:topdown_widgets_iter() do
+    local nextWidget = ui:topdown_widgets_iter()
+    for top in nextWidget do
         if not top.toast then
             -- An opt-in hook on the foreground window only. Never traverse
             -- arbitrary children or call an underlying plugin through a dialog.
@@ -63,8 +65,11 @@ local function current(ui)
             if top.bt_action_picker then return top, "dialogs", "picker" end
             local dialog = Dialogs.kind(top)
             if dialog then return top, "dialogs", dialog end
-            -- FileManager owns a nested FileChooser. Never navigate a path
-            -- picker, the previous book or a chooser hidden behind a modal.
+            -- A modal PathChooser is not the main browser, even when opened
+            -- from Files. Do not let Reader or Files shortcuts through.
+            local chooser = package.loaded["ui/widget/pathchooser"]
+            if chooser and getmetatable(top) == chooser then return top, "dialogs", "path" end
+            -- FileManager owns a nested FileChooser.
             local files = top.file_chooser
             if files and files.ui == top and files.name == "filemanager" and files.layout
                 and files.item_table and files.selected and files.moveFocusTo and files.onMenuSelect then
@@ -73,8 +78,12 @@ local function current(ui)
             local menu = top
             if not isMenu(menu) then
                 menu = top[1]
-                if not isMenu(menu) or menu.show_parent ~= top then return end
+                if not isMenu(menu) or menu.show_parent ~= top then
+                    if nextWidget() and Dialogs.canGoBack(top) then return top, "dialogs", "fallback" end
+                    return
+                end
             end
+            if menu.display_mode_type == "mosaic" and not menu.cur_tab then return menu, "menu", "grid" end
             local toc = menu.ui and menu.ui.toc
             return menu, toc and toc.toc_menu == menu and "toc" or "menu"
         end
@@ -102,7 +111,7 @@ local function rows(menu, kind)
             end
         end
     end
-    return result, selected or chapter
+    return result, selected, chapter
 end
 
 local function focus(menu, row)
@@ -130,12 +139,13 @@ local function focusFile(menu, cell)
     focus(menu, cell)
 end
 
-local function fileRows(menu)
+local function fileRows(menu, browser)
     local result, selected, columns = {}, nil, 1
     for y, line in ipairs(menu.layout) do
         for x, widget in ipairs(line) do
             local entry = widget.entry
-            if widget.menu == menu and entry and entry.path then
+            if widget.menu == menu and entry and (not browser or entry.path)
+                and (not widget.isEnabled or widget:isEnabled()) then
                 local row = result[#result]
                 if not row or row[1].y ~= y then
                     row = {}
@@ -157,20 +167,94 @@ local function fileStart(lines, step, col)
     if not row then return end
     if col then return row[math.min(col, #row)] end
     if step < 0 then return row[#row] end
-    -- B already goes up. Start on an actual folder or book when possible.
+    -- Back already goes up. Start on an actual folder or book when possible.
     if row[1].widget.entry.is_go_up then
         return row[2] or (lines[2] and lines[2][1]) or row[1]
     end
     return row[1]
 end
 
-local function navigateFiles(menu, action, code)
-    if action == "back" then return menu:onFolderUp() end
-    if action == "close" then return menu.ui.menu:onShowMenu() end
-    local lines, pos, columns = fileRows(menu)
-    if action == "select" then
+local function menuBack(menu)
+    if menu.name == "collections" and menu.onReturn and menu.paths and #menu.paths > 0 then
+        local manager, name = menu._manager, menu.path
+        menu:onReturn()
+        -- KOReader rebuilds the parent list and pages to the collection.
+        -- Remember its visible highlight for the next controller press.
+        local parent = manager and manager.coll_list
+        if name and parent and parent.layout then
+            for _, row in ipairs(rows(parent)) do
+                if row.widget.entry and row.widget.entry.name == name then return focus(parent, row) end
+            end
+        end
+        return
+    end
+    if menu.cur_tab and menu.onBack then return menu:onBack() end
+    return menu:onClose()
+end
+
+-- Keep a trail only for folders entered with the controller. A touch
+-- jump to an unrelated folder invalidates it. FolderUp honors the home lock.
+local function pathTrail(menu)
+    local trail = menu.bt_path_trail
+    if not trail or (#trail > 0 and trail[#trail].child ~= menu.path) then
+        trail = {}
+        menu.bt_path_trail = trail
+    end
+    return trail
+end
+
+local function pathBack(menu)
+    local visit = table.remove(pathTrail(menu))
+    if not visit then return menu:onClose() end
+    menu:onFolderUp()
+    if menu.path == visit.child then return end
+    for _, line in ipairs(fileRows(menu, true)) do
+        for _, cell in ipairs(line) do
+            local path = cell.widget.entry.path
+            if path == visit.entry or path == visit.child then return focusFile(menu, cell) end
+        end
+    end
+end
+
+local function pathSelect(menu, entry, action)
+    -- Touch builds ignore taps on files and the current-directory row.
+    -- Use KOReader's hold handler to show its native Choose dialog.
+    if action == "confirm" or entry.is_file or entry.path:sub(-2) == "/." then
+        if entry.is_go_up then return end
+        if (entry.is_file and menu.select_file) or (not entry.is_file and menu.select_directory) then
+            return menu:onMenuHold(entry)
+        end
+        return
+    end
+    local trail, before = pathTrail(menu), menu.path
+    if entry.is_go_up and #trail > 0 then return pathBack(menu) end
+    menu:onMenuSelect(entry)
+    if not entry.is_go_up and menu.path and menu.path ~= before then
+        trail[#trail + 1] = {child=menu.path, entry=entry.path}
+    end
+end
+
+local function navigateFiles(menu, action, code, browser, path)
+    if path then
+        if action == "left" then action = "previous_page" end
+        if action == "right" then action = "next_page" end
+    end
+    if action == "back" then
+        if browser then return menu:onFolderUp() end
+        if path then return pathBack(menu) end
+        return menuBack(menu)
+    end
+    if action == "close" then
+        if browser then return menu.ui.menu:onShowMenu() end
+        return menu:onClose()
+    end
+    local lines, pos, columns = fileRows(menu, browser or path)
+    if action == "select" or (path and action == "confirm") then
         if not pos then return focusFile(menu, fileStart(lines, 1)) end
-        return menu:onMenuSelect(lines[pos.row][pos.col].widget.entry)
+        local entry = lines[pos.row][pos.col].widget.entry
+        if path then return pathSelect(menu, entry, action) end
+        if browser then return menu:onMenuSelect(entry) end
+        return menu:onMenuSelect(entry, { x = 0.5, y = 0.5 })
     end
     local step = (action == "previous" or action == "previous_page") and -1 or 1
     local col
@@ -195,7 +279,7 @@ local function navigateFiles(menu, action, code)
     end
     if (menu.page_num or 1) <= 1 then return end
     if step > 0 then menu:onNextPage() else menu:onPrevPage() end
-    focusFile(menu, fileStart(fileRows(menu), step, col))
+    focusFile(menu, fileStart(fileRows(menu, browser or path), step, col))
 end
 
 local function page(menu, step)
@@ -213,9 +297,18 @@ local function navigate(menu, kind, action)
         if action == "right" then action = "next_page" end
     end
     if action == "back" then
-        if menu.cur_tab and menu.onBack then menu:onBack() else menu:onClose() end
+        return menuBack(menu)
     elseif action == "close" then
         if menu.onCloseAllMenus then menu:onCloseAllMenus() else menu:onClose() end
+    elseif action == "formatting" then
+        -- Only transition from ReaderMenu, never from a file or plugin menu.
+        local reader = package.loaded["apps/reader/readerui"]
+        local book = reader and reader.instance
+        if book and book.menu and book.config and book.config.onShowConfigMenu and menu.show_parent
+            and book.menu.menu_container == menu.show_parent then
+            menu:onClose()
+            if not book.config.config_dialog then book.config:onShowConfigMenu() end
+        end
     elseif action == "next_tab" or action == "previous_tab" then
         if menu.cur_tab and menu.bar and menu.bar.switchToTab then
             local count = #menu.bar.icon_widgets
@@ -225,14 +318,16 @@ local function navigate(menu, kind, action)
     elseif action == "next_page" or action == "previous_page" then
         page(menu, action == "next_page" and 1 or -1)
     else
-        local items, selected = rows(menu, kind)
+        local items, selected, chapter = rows(menu, kind)
         local row = items[selected]
         if action == "next" or action == "previous" then
             local step = action == "next" and 1 or -1
-            local target = selected and selected + step or (step > 0 and 1 or #items)
+            local anchor = selected or chapter
+            local target = anchor and anchor + step or (step > 0 and 1 or #items)
             if items[target] then focus(menu, items[target]) else page(menu, step) end
+        elseif not row and (action == "select" or (kind == "toc" and action == "toggle")) then
+            return focus(menu, items[chapter or 1])
         elseif action == "select" then
-            if not row then return focus(menu, items[1]) end
             local widget = row.widget
             if widget.entry then
                 menu:onMenuSelect(widget.entry, { x = 0.5, y = 0.5 })
@@ -260,10 +355,50 @@ local function navigate(menu, kind, action)
     end
 end
 
-function M.router(ui, base, menus, toc, plugins, dialogs, keyLabel)
+-- Apply a physical layout only to the intact default controller pair.
+-- Captured keyboard keys, custom actions and explicitly empty rows keep
+-- their raw Android bindings. Never rewrite a saved profile to switch layouts.
+function M.layoutPair(bindings, layout)
+    if layout ~= "nintendo" and layout ~= "playstation_xbox" then return end
+    local select_row, back_row
+    for i, binding in ipairs(bindings) do
+        if binding.scope == "controllers" then
+            local action = binding.actions and binding.actions.navigation
+            if binding.keycode == 96 then
+                if select_row or action ~= "select" then return end
+                select_row = i
+            elseif binding.keycode == 97 then
+                if back_row or action ~= "back" then return end
+                back_row = i
+            end
+        end
+    end
+    if select_row and back_row then
+        local right = layout == "nintendo" and select_row or back_row
+        local bottom = layout == "nintendo" and back_row or select_row
+        return { right = right, bottom = bottom }
+    end
+end
+
+local function navigationIndex(bindings, layout)
+    local index = Bindings.index(bindings)
+    local pair = M.layoutPair(bindings, layout)
+    if not pair then return index end
+    return function(code, info)
+        local slot = index(code, info)
+        if slot ~= pair.bottom and slot ~= pair.right then return slot end
+        -- BOOX reports the Micro in D-input mode as bottom=B and right=A.
+        -- Standard Android gamepads report bottom=A and right=B.
+        local micro = info.vendor_id == 0x2dc8 and info.product_id == 0x9020
+        local bottom_code = micro and 97 or 96
+        return code == bottom_code and pair.bottom or pair.right
+    end
+end
+
+function M.router(ui, base, menus, toc, plugins, dialogs, keyLabel, layout)
     local profiles = { menu = menus, toc = toc, plugins = plugins or {}, dialogs = dialogs or {} }
     local index = {}
-    for kind, rows_for_kind in pairs(profiles) do index[kind] = Bindings.index(rows_for_kind) end
+    for kind, rows_for_kind in pairs(profiles) do index[kind] = navigationIndex(rows_for_kind, layout) end
     profiles.files, index.files = profiles.menu, index.menu
     local function confirmLabel(info)
         for i, binding in ipairs(profiles.dialogs) do
@@ -286,16 +421,17 @@ function M.router(ui, base, menus, toc, plugins, dialogs, keyLabel)
         if not slot then return end
         local action = profiles[kind][slot].actions.navigation
         local picker_items = dialog == "picker" and menu.item_table
-        local file_layout = kind == "files" and menu.layout
+        local files = kind == "files" or dialog == "grid" or dialog == "path"
+        local captured_layout = (files or kind == "toc" or kind == "dialogs") and menu.layout
         -- Run only on a press, outside the native input pump. A second press
         -- queued before Close must never land in the book or a new dialog.
         return function()
             ui:nextTick(function()
                 local target, profile, subtype = current(ui)
                 if not action or target ~= menu or profile ~= kind or subtype ~= dialog then return end
-                if kind == "files" then
-                    if menu.layout ~= file_layout then return end
-                    local ok, err = pcall(navigateFiles, menu, action, code)
+                if captured_layout and menu.layout ~= captured_layout then return end
+                if files then
+                    local ok, err = pcall(navigateFiles, menu, action, code, kind == "files", dialog == "path")
                     if not ok then require("logger").warn("File navigation failed:", err) end
                 elseif dialog == "picker" then
                     if menu.item_table ~= picker_items then return end
@@ -310,7 +446,8 @@ function M.router(ui, base, menus, toc, plugins, dialogs, keyLabel)
                     local ok, err = pcall(menu.onGamepadNavigation, menu, action)
                     if not ok then require("logger").warn("Gamepad navigation failed:", err) end
                 else
-                    navigate(menu, kind, action)
+                    local ok, err = pcall(navigate, menu, kind, action)
+                    if not ok then require("logger").warn("Menu navigation failed:", err) end
                 end
             end)
         end

@@ -1,11 +1,15 @@
 -- Android builds the actual KOReader buttons even when native D-pad
--- navigation is off. Only handle known dialog classes, never a generic modal.
+-- navigation is off. Full navigation is limited to known dialog classes.
+local Pages = require("bt_pages")
 local M = {}
 local classes = {
     buttondialog = "buttons", textviewer = "text", inputdialog = "input",
     spinwidget = "spin", doublespinwidget = "double",
     confirmbox = "confirm", multiconfirmbox = "confirm",
     virtualkeyboard = "keyboard", infomessage = "message",
+    configdialog = "config", keyvaluepage = "info",
+    bookstatuswidget = "status", skimtowidget = "skim",
+    bookmapwidget = "map", pagebrowserwidget = "map",
 }
 local focused = setmetatable({}, { __mode = "kv" })
 
@@ -13,6 +17,10 @@ function M.kind(widget)
     if widget.bt_configurator_panel then return "panel" end
     local class = getmetatable(widget)
     if not class then return end
+    if class == package.loaded.calendarview then return "calendar" end
+    -- CalendarDayView is private to the statistics plugin.
+    if widget.reader_statistics and widget.day_ts and widget.book_items and widget.refreshTimeline
+        and widget.moveFocusTo and widget.onNextPage and widget.onPrevPage then return "timeline" end
     for name, kind in pairs(classes) do
         if class == package.loaded["ui/widget/" .. name] then
             if kind == "message" and widget.timeout and not widget.bt_confirm then return end
@@ -21,11 +29,44 @@ function M.kind(widget)
     end
 end
 
+-- A foreign window may expose only a Back binding. Keep the event local
+-- to that window and never force-remove it from UIManager's stack.
+function M.canGoBack(w)
+    if w.name == "ReaderUI" or w.file_chooser or w.path_items or w.name == "ScreenSaver"
+        or w.name == "ScreenSaverLock" or w.timeout then return false end
+    local keys = type(w.key_events) == "table"
+    return type(w.onBack) == "function" or type(w.onCloseWithKey) == "function"
+        or (type(w.onClose) == "function" and (w.modal or keys))
+        or (type(w.onKeyPress) == "function" and keys and next(w.key_events) ~= nil)
+end
+
+local function goBack(w)
+    if type(w.onCloseWithKey) == "function" then return w:onCloseWithKey() end
+    if type(w.onBack) == "function" then return w:onBack() end
+    if type(w.onKeyPress) == "function" and type(w.key_events) == "table" then
+        local key = require("device/key"):new("Back", {})
+        for _, seq in pairs(w.key_events) do
+            if type(seq) == "table" then
+                for _, chord in ipairs(seq) do
+                    if type(chord) == "table" and key:match(chord) then return w:onKeyPress(key) end
+                end
+            end
+        end
+    end
+    if type(w.onClose) == "function" then return w:onClose() end
+end
+
 -- Some widgets only keep their ButtonTable in a local variable. Follow
 -- each known widget's layout, stopping at its own footer.
 local function footer(w, kind)
     if kind == "panel" then return w.bt_configurator_panel.buttons end
     if kind == "buttons" then return w.buttontable end
+    if kind == "skim" then
+        -- On touch devices SkimToWidget does not populate its D-pad layout.
+        local group = w.skimto_frame and w.skimto_frame[1]
+        if group then return { buttons_layout = { group[1] or {}, group[5] or {} } } end
+        return
+    end
     if kind == "text" or kind == "input" then return w.button_table end
     local group
     if kind == "spin" then group = w.vgroup
@@ -210,6 +251,77 @@ local function prompt(ui, w, button, confirm_key, device_id)
     ui:show(guard)
 end
 
+-- Only activate touch targets exposed by these known KOReader layouts.
+local function selectable(kind, widget)
+    if widget.enabled == false or (widget.enabled_func and not widget.enabled_func()) then return false end
+    if kind == "info" then return widget.onTap and (widget.callback or widget.is_truncated) end
+    if kind == "calendar" then return widget.callback and widget.onTap and not widget.is_future end
+    if kind == "timeline" then return widget.item and (widget.item.callback or widget.item.check_cb) end
+    return true
+end
+
+local function activate(w, kind, widget, action)
+    if kind == "timeline" then
+        if action == "select" and widget.item.callback then return widget.item:callback() end
+        local check = widget.checkmark_widget
+        if check and check.dimen and widget.item.check_cb then
+            return widget:onTap(nil, {pos=check.dimen})
+        end
+        return
+    end
+    if kind == "info" or kind == "calendar" then return widget:onTap() end
+    -- ConfigDialog and BookStatusWidget implement Press via the focused
+    -- control's center. Never activate an unpainted or hidden control.
+    local d = widget.dimen
+    if d and d.x and d.y and (d.w or 0) > 0 and (d.h or 0) > 0 then return w:onPress() end
+end
+
+local function nativeLayout(w, kind, action, delta, shoulder)
+    if w.skip_paint or (kind == "status" and w.readonly) then return end
+    local horizontal = action == "left" or action == "right"
+    if shoulder or (horizontal and (kind == "info" or kind == "timeline")) then
+        if kind == "info" or kind == "timeline" then
+            if delta < 0 then return w:onPrevPage() end
+            return w:onNextPage()
+        elseif kind == "calendar" then
+            if delta < 0 then return w:onPrevMonth() end
+            return w:onNextMonth()
+        elseif kind == "config" then
+            local tabs = w.layout and w.layout[#w.layout]
+            if not tabs or #tabs == 0 then return end
+            focused[w] = nil
+            return w:onShowConfigPanel((w.panel_index - 1 + delta) % #tabs + 1)
+        end
+        return
+    end
+    if not w.layout or not w.selected then return end
+    local items, selected = {}, nil
+    for y, row in ipairs(w.layout) do
+        -- Leading blank calendar days are painted but absent from layout.
+        local offset = kind == "calendar" and y == 1 and 7 - #row or 0
+        for x, widget in ipairs(row) do
+            if selectable(kind, widget) then
+                items[#items + 1] = { button = widget, row = y, column = x + offset, x = x }
+                if focused[w] == widget and w.selected.x == x and w.selected.y == y then
+                    selected = #items
+                end
+            end
+        end
+    end
+    if #items == 0 then return end
+    local choose = action == "select" or (kind == "timeline" and action == "confirm")
+    if choose and selected then return activate(w, kind, items[selected].button, action) end
+    if not horizontal and action ~= "previous" and action ~= "next" and not choose then return end
+    local i
+    if horizontal and selected and kind ~= "calendar" then
+        i = adjacentColumn(items, selected, delta)
+    else
+        i = move(items, selected, delta, not horizontal)
+    end
+    local target = items[i]
+    if w:moveFocusTo(target.x, target.row, w.FORCED_FOCUS) then focused[w] = target.button end
+end
+
 function M.handle(ui, w, kind, action, confirm_key, device_id)
     local back = action == "back" or action == "close"
     if kind == "message" then
@@ -238,12 +350,20 @@ function M.handle(ui, w, kind, action, confirm_key, device_id)
     end
     if back then
         if w.dismissable == false then return end
+        if kind == "fallback" then return goBack(w) end
+        if kind == "info" and action == "back" then return w:onCloseWithKey() end
+        if kind == "map" then return w:onClose(action == "close") end
         if kind == "input" then return w:onCloseDialog() end
         return w:onClose()
     end
     local left, right = action == "left", action == "right"
     local shoulder = action == "previous_page" or action == "next_page"
     local delta = (left or action == "previous_page" or action == "previous") and -1 or 1
+    if kind == "fallback" then return end
+    if kind == "config" or kind == "status" or kind == "info" or kind == "calendar" or kind == "timeline" then
+        return nativeLayout(w, kind, action, delta, shoulder)
+    end
+    if kind == "map" then return Pages.handle(ui, w, action, delta, shoulder) end
     if (kind == "spin" or kind == "double") and (left or right or shoulder) then
         return change(ui, w, kind, delta, shoulder)
     end
