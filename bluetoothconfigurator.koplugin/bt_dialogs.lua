@@ -10,6 +10,7 @@ local classes = {
 local focused = setmetatable({}, { __mode = "kv" })
 
 function M.kind(widget)
+    if widget.bt_configurator_panel then return "panel" end
     local class = getmetatable(widget)
     if not class then return end
     for name, kind in pairs(classes) do
@@ -23,6 +24,7 @@ end
 -- Some widgets only keep their ButtonTable in a local variable. Follow
 -- each known widget's layout, stopping at its own footer.
 local function footer(w, kind)
+    if kind == "panel" then return w.bt_configurator_panel.buttons end
     if kind == "buttons" then return w.buttontable end
     if kind == "text" or kind == "input" then return w.button_table end
     local group
@@ -93,9 +95,9 @@ local function scrollRow(w, index)
     local top = crop._scroll_offset_y
     local bottom = top + crop._crop_h - 1
     if row.top < top then
-        crop:_scrollBy(0, row.top - top, true)
+        crop:_scrollBy(0, row.top - top, not w.bt_configurator_panel)
     elseif row.bottom > bottom then
-        crop:_scrollBy(0, row.bottom - bottom, true)
+        crop:_scrollBy(0, row.bottom - bottom, not w.bt_configurator_panel)
     end
 end
 
@@ -106,6 +108,32 @@ local function focus(ui, w, item)
     item.button:onFocus()
     scrollRow(w, item.row)
     ui:setDirty(w, "ui")
+end
+
+-- The configurator builds its own InputContainers. Only these explicitly
+-- registered panels expose their ButtonTable, never arbitrary widget trees.
+function M.showPanel(ui, w, panel, position)
+    w.bt_configurator_panel = panel
+    ui:show(w)
+    if not position then return end
+    ui:nextTick(function()
+        if ui:getNthTopWidget() ~= w then return end
+        for _, item in ipairs(choices(w, "panel")) do
+            if item.row == position[1] and item.column == position[2] then
+                focus(ui, w, item)
+                return
+            end
+        end
+    end)
+end
+
+-- Keep the key, action and delete controls of each binding in one row.
+local function adjacentColumn(items, selected, delta)
+    local row = items[selected].row
+    for offset = 1, #items do
+        local i = (selected - 1 + delta * offset) % #items + 1
+        if items[i].row == row then return i end
+    end
 end
 
 -- Horizontal movement always reaches every button. Vertical movement
@@ -200,6 +228,14 @@ function M.handle(ui, w, kind, action, confirm_key, device_id)
         if back and not w.lock_visibility then w:hideKeyboard() end
         return
     end
+    local panel = w.bt_configurator_panel
+    if panel then
+        if back then return panel.dismiss(action) end
+        if action == "confirm" and panel.info then return panel.info() end
+        if panel.tab and (action == "next_page" or action == "previous_page") then
+            return panel.tab(action == "next_page" and 1 or -1)
+        end
+    end
     if back then
         if w.dismissable == false then return end
         if kind == "input" then return w:onCloseDialog() end
@@ -216,13 +252,26 @@ function M.handle(ui, w, kind, action, confirm_key, device_id)
     if #items == 0 then return end
     if action == "select" then
         if not selected then return focus(ui, w, items[cancel or firstVisible(w, items) or 1]) end
-        local button = items[selected].button
+        local item = items[selected]
+        local button = item.button
+        if panel then
+            local entry = panel.buttons.buttons[item.row][item.column]
+            if entry.gamepad_callback then return entry.gamepad_callback() end
+        end
         if kind == "confirm" and selected ~= cancel then return prompt(ui, w, button, confirm_key, device_id) end
         button.callback()
     elseif left or right or action == "next" or action == "previous" then
+        if panel and selected and (left or right) then
+            return focus(ui, w, items[adjacentColumn(items, selected, delta)])
+        end
+        -- Never land on the delete icon when leaving a five-column tab bar.
+        if panel and panel.tab and selected and items[selected].row == 1 and not (left or right) then
+            selected = 1
+        end
         local i
         if not selected and not cancel and delta > 0 then i = firstVisible(w, items) end
         i = i or move(items, selected or cancel, delta, not (left or right))
+        if selected and panel and panel.active_tab and items[i].row == 1 then i = panel.active_tab end
         focus(ui, w, items[i])
     end
 end

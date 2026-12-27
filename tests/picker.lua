@@ -12,12 +12,47 @@ return function(test)
     function ui:close(w)
         assert(table.remove(self._window_stack).widget == w)
     end
-    function ui:scheduleIn() end
-    local function new(_, t)
+    function ui:scheduleIn(delay, fn) if delay == 0 then fn() end end
+    function ui:nextTick(fn) fn() end
+    function ui:topdown_widgets_iter()
+        local i = #self._window_stack + 1
+        return function()
+            i = i - 1
+            if i > 0 then return self._window_stack[i].widget end
+        end
+    end
+    function ui:setDirty(w) assert(w == self:getNthTopWidget()) end
+    local function new(class, t)
         t.getSize = function() return { h = 100 } end
         t.updateItems = function() end
-        if t.buttons then buttons = t.buttons end
-        return t
+        if t.buttons then
+            buttons = t.buttons
+            t.buttons_layout = {}
+            for y, row in ipairs(buttons) do
+                t.buttons_layout[y] = {}
+                for x, entry in ipairs(row) do
+                    t.buttons_layout[y][x] = {
+                        enabled = entry.enabled ~= false, callback = entry.callback,
+                        onFocus = function(b) b.highlight = true end,
+                        onUnfocus = function(b) b.highlight = false end,
+                    }
+                end
+            end
+        end
+        if t.bt_action_picker then
+            t.item_table_stack = {}
+            function t:switchItemTable(title, items)
+                self.title, self.item_table = title, items
+                self.layout, self.selected = {}, {x=1,y=1}
+                for i, entry in ipairs(items) do self.layout[i] = {{menu=self, entry=entry}} end
+            end
+            function t:moveFocusTo(x, y)
+                self.selected = {x=x, y=y}
+                return true
+            end
+            t:switchItemTable(t.title, t.item_table)
+        end
+        return setmetatable(t, class)
     end
     for _, name in ipairs{ "titlebar", "buttontable", "container/centercontainer", "container/framecontainer",
         "container/movablecontainer", "container/scrollablecontainer", "verticalgroup", "infomessage", "menu", "buttondialog", "confirmbox" } do
@@ -178,7 +213,6 @@ return function(test)
         buttons[1][2].callback()
         buttons[#buttons][1].callback()
         buttons[#buttons - 2][1].callback()
-        function ui:nextTick(fn) fn() end
         local bridge = device.input.input.bt_configurator
         local capture = bridge.capture_callback
         bridge.capture_callback = nil
@@ -191,5 +225,130 @@ return function(test)
         assert(last.actions.navigation == "back")
         assert(not bridge.lookup(108, { sources = 0x401 }))
         assert(#store.bindings_filemanager == 0)
+    end)
+
+    local pad = {sources=0x401, id=7}
+    local bridge = device.input.input.bt_configurator
+    local function send(...)
+        for _, code in ipairs{...} do
+            local dispatch = bridge.lookup(code, pad)
+            assert(type(dispatch) == "function", "unexpected reader action for " .. code)
+            dispatch()
+        end
+    end
+    local function start()
+        local store = require("luasettings"):open()
+        store.bindings_dialogs = nil
+        store.bindings_reader = {{ keycode=22, actions={page_jmp=1} }}
+        ui._window_stack = {}
+        instance.ui.document = {}
+        instance:showSettings()
+        return store
+    end
+    local function highlighted(row, col)
+        return ui:getNthTopWidget().bt_configurator_panel.buttons.buttons_layout[row][col].highlight
+    end
+    test("Micro sequence opens Dialogs, tabs wrap and Back closes without touching bindings", function()
+        local store = start()
+        local original = store.bindings_reader
+        send(20,22,22,22,22,96)
+        assert(buttons[1][5].text == "✓ Dialogs" and highlighted(1,5))
+        send(20); assert(highlighted(2,1))
+        send(21); assert(highlighted(2,3))
+        send(22,19); assert(highlighted(1,5))
+        send(103); assert(buttons[1][1].text == "✓ Reader" and highlighted(1,1))
+        send(102); assert(buttons[1][5].text == "✓ Dialogs")
+        send(97)
+        assert(#ui._window_stack == 0 and original == store.bindings_reader and not store.bindings_dialogs)
+    end)
+    test("controller delete requires confirmation and stale presses cannot edit a replaced panel", function()
+        local store = start()
+        send(20,20,22,22)
+        local stale = bridge.lookup(96,pad)
+        send(96)
+        local confirm_box = ui:getNthTopWidget()
+        assert(confirm_box.ok_text == "Remove" and #store.bindings_reader == 1)
+        ui:close(confirm_box)
+        send(103); stale()
+        assert(#ui._window_stack == 1 and buttons[1][2].text == "✓ Menu" and #store.bindings_reader == 1)
+    end)
+    test("picker handles category back, toggling, selection and return to the action cell", function()
+        local store = start()
+        send(20,20,22,96,20,20,20,96)
+        local picker_menu = ui:getNthTopWidget()
+        assert(picker_menu.title == "Common Actions")
+        send(97); assert(picker_menu.title == "Select Action")
+        send(20,20,20,96,20,20,99)
+        assert(not store.bindings_reader[1].actions.page_jmp)
+        send(96)
+        assert(store.bindings_reader[1].actions.page_jmp == 1 and highlighted(2,2))
+        send(96,20,20,20,96,100)
+        assert(highlighted(2,2) and #ui._window_stack == 1)
+    end)
+    test("queued picker actions cannot select a row after changing categories", function()
+        local store = start()
+        send(20,20,22,96,20,20,20)
+        local menu = ui:getNthTopWidget()
+        local old_back = bridge.lookup(97,pad)
+        send(96); old_back()
+        assert(menu.title == "Common Actions" and #menu.item_table_stack == 1)
+        assert(store.bindings_reader[1].actions.page_jmp == 1)
+    end)
+    test("controller add and capture restore focus to the key without firing its old command", function()
+        local store = start()
+        send(19,21,96)
+        assert(#store.bindings_reader == 2 and highlighted(3,1))
+        send(96)
+        local capture = assert(bridge.capture_callback)
+        bridge.capture_callback = nil
+        capture(97, pad)
+        assert(store.bindings_reader[2].keycode == 97 and highlighted(3,1))
+        send(100)
+        assert(#ui._window_stack == 0)
+    end)
+    test("the info panel returns to the edited tab and closes independently", function()
+        local saved = G_reader_settings
+        G_reader_settings = {isFalse=function() return false end}
+        start()
+        send(102,99)
+        assert(buttons[1][1].text:find("Version", 1, true))
+        send(97)
+        assert(buttons[1][5].text == "✓ Dialogs")
+        send(99,100)
+        assert(#ui._window_stack == 0)
+        G_reader_settings = saved
+    end)
+    test("diagnostics stop only on a sustained B release from the same controller", function()
+        local previous_viewer = package.loaded["ui/widget/textviewer"]
+        local previous_notification = package.loaded["ui/widget/notification"]
+        package.loaded["ui/widget/textviewer"] = {new=new}
+        package.loaded["ui/widget/notification"] = {new=new}
+        start()
+        instance:showInputDiagnostics()
+        local viewer = ui:getNthTopWidget()
+        local function key(id, action, time_ns, repeats)
+            bridge.debug_callback{ kind="key", keycode=97, action=action, device_id=id,
+                time_ns=time_ns, repeat_count=repeats or 0 }
+        end
+        key(1,0,0); key(1,1,100000000)
+        key(1,0,200000000); key(2,1,1900000000)
+        key(1,0,2000000000,4)
+        assert(bridge.debug_callback)
+        key(1,1,2100000000)
+        assert(not bridge.debug_callback and ui:getNthTopWidget() == viewer)
+        ui:close(viewer)
+        package.loaded["ui/widget/textviewer"] = previous_viewer
+        package.loaded["ui/widget/notification"] = previous_notification
+    end)
+    test("settings follow remapped Dialogs keys and leave explicit empty bindings alone", function()
+        local store = start()
+        store.bindings_dialogs = { { keycode=108, scope="controllers", actions={navigation="back"} } }
+        ui._window_stack = {}
+        instance:showSettings()
+        assert(not bridge.lookup(97,pad) and not bridge.lookup(22,pad))
+        send(108); assert(#ui._window_stack == 0)
+        store.bindings_dialogs = {}
+        instance:showSettings()
+        assert(not bridge.lookup(108,pad) and not bridge.lookup(22,pad))
     end)
 end

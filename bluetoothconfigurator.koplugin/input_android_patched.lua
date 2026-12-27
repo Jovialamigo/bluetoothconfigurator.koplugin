@@ -247,6 +247,7 @@ local function key(event)
     if input.debug_callback then
         emitDebug{
             kind = "key", action = action, keycode = code,
+            time_ns = nativeNumber("AKeyEvent_getEventTime", event, 0),
             scancode = nativeNumber("AKeyEvent_getScanCode", event, -1),
             source = nativeNumber("AInputEvent_getSource", event, 0),
             device_id = id, device_info = getDeviceInfo(id), repeat_count = repeats,

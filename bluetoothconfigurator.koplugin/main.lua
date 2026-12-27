@@ -33,6 +33,7 @@ local logger = require("logger")
 if not Device:isAndroid() then return { disabled = true } end
 local Bindings = require("bt_bindings")
 local Navigation = require("bt_navigation")
+local Dialogs = require("bt_dialogs")
 local Event = require("ui/event")
 local Updater = require("bluetooth_updater")
 local PLUGIN_VERSION = Updater.getInstalledVersion()
@@ -561,7 +562,7 @@ function BluetoothTurner:onBluetoothConfiguratorOpen()
     return true
 end
 
-function BluetoothTurner:showInputDiagnostics()
+function BluetoothTurner:showInputDiagnostics(edit_context)
     local InfoMessage = require("ui/widget/infomessage")
     local Notification = require("ui/widget/notification")
     local TextViewer = require("ui/widget/textviewer")
@@ -578,7 +579,8 @@ function BluetoothTurner:showInputDiagnostics()
     local devices = {}
     local last_signature
     local viewer
-    local active = true
+    local active, listening = true, true
+    local back_down = {}
     local refresh_scheduled = false
 
     local function formatSource(source)
@@ -601,8 +603,10 @@ function BluetoothTurner:showInputDiagnostics()
     end
 
     local function buildReport()
+        local status = listening and "LISTENING" or "STOPPED"
+        local hint = listening and "Hold B for 1.5 s and release to review." or "Use the Dialogs controls to review the report."
         local report = "Plugin version: " .. PLUGIN_VERSION
-            .. "\nStatus: LISTENING (" .. #events .. " event samples)\n\n"
+            .. "\nStatus: " .. status .. " (" .. #events .. " event samples)\n" .. hint .. "\n\n"
             .. "CONTROLLER / DEVICE\n"
         local device_lines = {}
         for _, info in pairs(devices) do
@@ -637,7 +641,7 @@ function BluetoothTurner:showInputDiagnostics()
         input.debug_callback = nil
         require("input_android_patched").reset()
         if viewer then UIManager:close(viewer) end
-        if return_to_settings then self:showInfoPanel() end
+        if return_to_settings then self:showInfoPanel(edit_context) end
     end
 
     local function scheduleRefresh()
@@ -661,6 +665,26 @@ function BluetoothTurner:showInputDiagnostics()
         end
         local line
         if event.kind == "key" then
+            -- During capture even B is a sample. Only switch to report
+            -- navigation on release, so a held key cannot dismiss the viewer.
+            if event.keycode == 97 and event.repeat_count == 0 then
+                local id = event.device_id
+                local start = back_down[id]
+                if event.action == 0 then
+                    back_down[id] = event.time_ns
+                elseif event.action == 1 then
+                    back_down[id] = nil
+                    if start and event.time_ns - start >= 1500000000 then
+                        UIManager:nextTick(function()
+                            if not active or UIManager:getNthTopWidget() ~= viewer then return end
+                            listening = false
+                            input.debug_callback = nil
+                            require("input_android_patched").reset()
+                            scheduleRefresh()
+                        end)
+                    end
+                end
+            end
             line = string.format(
                 "KEY %-4s  keycode=%d  scan=%d\nsource=%s  device=%d  repeat=%d",
                 action_names[event.action] or tostring(event.action),
@@ -744,7 +768,7 @@ function BluetoothTurner:showInputDiagnostics()
     UIManager:show(viewer)
 end
 
-function BluetoothTurner:showInfoPanel()
+function BluetoothTurner:showInfoPanel(edit_context)
     local TitleBar = require("ui/widget/titlebar")
     local ButtonTable = require("ui/widget/buttontable")
     local CenterContainer = require("ui/widget/container/centercontainer")
@@ -786,7 +810,7 @@ function BluetoothTurner:showInfoPanel()
                     G_reader_settings:saveSetting("bt_configurator_auto_update", false)
                 end
                 UIManager:close(panel)
-                self:showInfoPanel()
+                self:showInfoPanel(edit_context)
             end }},
             {{ text = "GitHub Page",       callback = function()
                 local url = "https://github.com/" .. GITHUB_REPO
@@ -804,7 +828,7 @@ function BluetoothTurner:showInfoPanel()
                     width = debug_button_w,
                     callback = function()
                         UIManager:close(panel)
-                        self:showInputDiagnostics()
+                        self:showInputDiagnostics(edit_context)
                     end,
                 },
                 {
@@ -812,7 +836,7 @@ function BluetoothTurner:showInfoPanel()
                     width = back_button_w,
                     callback = function()
                         UIManager:close(panel)
-                        self:showSettings()
+                        self:showSettings(edit_context)
                     end,
                 },
             },
@@ -859,14 +883,20 @@ function BluetoothTurner:showInfoPanel()
         return true
     end
 
-    UIManager:show(panel)
+    Dialogs.showPanel(UIManager, panel, {
+        buttons = button_table,
+        dismiss = function(action)
+            UIManager:close(panel)
+            if action == "back" then self:showSettings(edit_context) end
+        end,
+    })
 end
 
 function BluetoothTurner:checkForUpdates()
     Updater.check()
 end
 
-function BluetoothTurner:showSettings(edit_context)
+function BluetoothTurner:showSettings(edit_context, position)
     local TitleBar = require("ui/widget/titlebar")
     local ButtonTable = require("ui/widget/buttontable")
     local CenterContainer = require("ui/widget/container/centercontainer")
@@ -902,16 +932,16 @@ function BluetoothTurner:showSettings(edit_context)
 
     local dialog
 
-    local function refresh()
+    local function refresh(target)
         UIManager:close(dialog)
-        self:showSettings(edit_context)
+        self:showSettings(edit_context, target)
     end
 
     local function saveCurrentBindings()
         saveBindings(edit_context, bindings)
     end
 
-    local function chooseNavigation(binding)
+    local function chooseNavigation(binding, row_index)
         local picker
         local choices = {}
         local function add(text, actions)
@@ -921,7 +951,7 @@ function BluetoothTurner:showSettings(edit_context)
                     UIManager:close(picker)
                     binding.actions = copyTable(actions)
                     saveCurrentBindings()
-                    refresh()
+                    refresh({row_index + 1, 2})
                 end,
             }}
         end
@@ -1059,16 +1089,12 @@ function BluetoothTurner:showSettings(edit_context)
                 text = "← Back",
                 keep_menu_open = true,
                 bt_configurator_back_item = true,
-                callback = function()
-                    if #picker.item_table_stack > 0 then
-                        local parent = table.remove(picker.item_table_stack)
-                        picker:switchItemTable(parent.title or "Select Action", parent)
-                    end
-                end,
+                callback = function() picker:btBack() end,
             })
         end
 
         local function doSearch(query)
+            picker.item_table_stack = {}
             query = lower(query or "")
             if query == "" then
                 picker:switchItemTable("Select Action", item_table)
@@ -1092,6 +1118,11 @@ function BluetoothTurner:showSettings(edit_context)
             picker:switchItemTable('Search: "' .. query .. '"', results)
         end
 
+        item_table[#item_table + 1] = {
+            text = "Search actions…",
+            keep_menu_open = true,
+            callback = function() picker:onLeftButtonTap() end,
+        }
         picker = Menu:new{
             bt_action_picker = true,
             title = "Select Action",
@@ -1193,6 +1224,7 @@ function BluetoothTurner:showSettings(edit_context)
                 edited_callback = updateLiveSearch,
                 buttons = {{
                     {
+                        id = "close",
                         text = "Close",
                         callback = function() UIManager:close(search_dialog) end,
                     },
@@ -1216,14 +1248,25 @@ function BluetoothTurner:showSettings(edit_context)
             search_dialog:onShowKeyboard()
             updateLiveSearch()
         end
+        function picker:btBack()
+            if #self.item_table_stack > 0 then
+                local parent = table.remove(self.item_table_stack)
+                self:switchItemTable(parent.title or "Select Action", parent)
+            elseif self.item_table ~= item_table then
+                doSearch("")
+            else
+                self:onClose()
+            end
+        end
         picker.onClose = function(self_menu)
             UIManager:close(picker)
             if picker_state.updated then saveSelection() end
             UIManager:scheduleIn(0, function()
-                self:showSettings(edit_context)
+                self:showSettings(edit_context, {row_index + 1, 2})
             end)
             return true
         end
+        picker.onCloseAllMenus = picker.onClose
         UIManager:show(picker)
     end
 
@@ -1234,13 +1277,16 @@ function BluetoothTurner:showSettings(edit_context)
             return
         end
         local msg, captured
+        local function returnToKey()
+            self:showSettings(edit_context, {row_index + 1, 1})
+        end
         msg = InfoMessage:new{
             text = "Press a button on your Bluetooth device...",
             timeout = 10,
             dismiss_callback = function()
                 bridge.capture_callback = nil
                 if not captured and isPluginContextActive(self) then
-                    UIManager:nextTick(function() self:showSettings(edit_context) end)
+                    UIManager:nextTick(returnToKey)
                 end
             end,
         }
@@ -1257,7 +1303,7 @@ function BluetoothTurner:showSettings(edit_context)
                 local function assign()
                     Bindings.assign(bindings, row_index, button, other)
                     saveCurrentBindings()
-                    self:showSettings(edit_context)
+                    returnToKey()
                 end
                 if not other then return assign() end
                 local swapping = bindings[row_index].keycode ~= nil
@@ -1267,21 +1313,22 @@ function BluetoothTurner:showSettings(edit_context)
                         .. (swapping and "Swap buttons?" or "Move this button to the new row?"),
                     ok_text = swapping and "Swap" or "Move",
                     ok_callback = assign,
-                    cancel_callback = function() self:showSettings(edit_context) end,
+                    cancel_callback = returnToKey,
                 })
             end)
         end
     end
 
-    local tabs = {}
-    for _, context in ipairs{ self._active_context, "menu", "toc", "plugins", "dialogs" } do
+    local tabs, active_tab = {}, 1
+    for tab, context in ipairs{ self._active_context, "menu", "toc", "plugins", "dialogs" } do
+        if context == edit_context then active_tab = tab end
         local label = context == "toc" and "Contents" or context == "filemanager" and "Files" or CONTEXTS[context].label
         tabs[#tabs + 1] = {
             text = (edit_context == context and "✓ " or "") .. label,
             callback = function()
                 if context == edit_context then return end
                 UIManager:close(dialog)
-                self:showSettings(context)
+                self:showSettings(context, {1, tab})
             end,
         }
     end
@@ -1292,6 +1339,11 @@ function BluetoothTurner:showSettings(edit_context)
 
     for i, binding in ipairs(bindings) do
         local idx = i
+        local function removeBinding()
+            table.remove(bindings, idx)
+            saveCurrentBindings()
+            refresh({math.min(idx, #bindings) + 1, 1})
+        end
         buttons[#buttons + 1] = {
             {
                 text = bindingLabel(binding),
@@ -1305,7 +1357,7 @@ function BluetoothTurner:showSettings(edit_context)
                 text = actionLabel(binding, context_cfg),
                 width = col_act,
                 callback = function()
-                    if context_cfg.navigation then return chooseNavigation(binding) end
+                    if context_cfg.navigation then return chooseNavigation(binding, idx) end
                     UIManager:close(dialog)
                     showActionPicker(idx)
                 end,
@@ -1313,10 +1365,13 @@ function BluetoothTurner:showSettings(edit_context)
             {
                 text = "\xEF\x87\xB8",
                 width = col_del,
-                callback = function()
-                    table.remove(bindings, idx)
-                    saveCurrentBindings()
-                    refresh()
+                callback = removeBinding,
+                gamepad_callback = function()
+                    UIManager:show(require("ui/widget/confirmbox"):new{
+                        text = "Remove " .. bindingLabel(binding) .. " from " .. context_cfg.label .. "?",
+                        ok_text = "Remove",
+                        ok_callback = removeBinding,
+                    })
                 end,
             },
         }
@@ -1345,7 +1400,7 @@ function BluetoothTurner:showSettings(edit_context)
             callback = function()
                 bindings[#bindings + 1] = { keycode = nil, actions = {} }
                 saveCurrentBindings()
-                refresh()
+                refresh({#bindings + 1, 1})
             end,
         },
         {
@@ -1354,16 +1409,17 @@ function BluetoothTurner:showSettings(edit_context)
         },
     }
 
+    local function showInfo()
+        UIManager:close(dialog)
+        self:showInfoPanel(edit_context)
+    end
     local title_bar = TitleBar:new{
         width = sw - 2 * Size.padding.button,
         align = "center",
         with_bottom_line = true,
         title = "Bluetooth Configurator",
         right_icon = "appbar.settings",
-        right_icon_tap_callback = function()
-            UIManager:close(dialog)
-            self:showInfoPanel()
-        end,
+        right_icon_tap_callback = showInfo,
     }
 
     local button_table = ButtonTable:new{
@@ -1392,7 +1448,9 @@ function BluetoothTurner:showSettings(edit_context)
             buttons = buttons,
             zero_sep = false,
         }
+        button_table:setupGridScrollBehaviour()
         scrollable = ScrollableContainer:new{
+            step_scroll_grid = button_table:getStepScrollGrid(),
             dimen = Geom:new{ w = btn_w, h = sh - title_h },
             button_table,
         }
@@ -1445,7 +1503,13 @@ function BluetoothTurner:showSettings(edit_context)
         scrollable.show_parent = dialog
         dialog.cropping_widget = scrollable
     end
-    UIManager:show(dialog)
+    Dialogs.showPanel(UIManager, dialog, {
+        buttons = button_table,
+        dismiss = function() UIManager:close(dialog) end,
+        info = showInfo,
+        active_tab = active_tab,
+        tab = function(delta) tabs[(active_tab - 1 + delta) % #tabs + 1].callback() end,
+    }, position)
 end
 
 return BluetoothTurner

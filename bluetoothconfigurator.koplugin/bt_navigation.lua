@@ -47,7 +47,7 @@ function M.context(kind)
 end
 
 local function isMenu(widget)
-    return type(widget) == "table" and not widget.path_items and not widget.bt_action_picker
+    return type(widget) == "table" and not widget.path_items
         and widget.layout and widget.selected and widget.item_table
         and widget.moveFocusTo and widget.onMenuSelect and widget.onClose
         and widget.onNextPage and widget.onPrevPage
@@ -60,6 +60,7 @@ local function current(ui)
             -- An opt-in hook on the foreground window only. Never traverse
             -- arbitrary children or call an underlying plugin through a dialog.
             if type(top.onGamepadNavigation) == "function" then return top, "plugins" end
+            if top.bt_action_picker then return top, "dialogs", "picker" end
             local dialog = Dialogs.kind(top)
             if dialog then return top, "dialogs", dialog end
             local menu = top
@@ -111,6 +112,12 @@ local function page(menu, step)
 end
 
 local function navigate(menu, kind, action)
+    if kind == "picker" then
+        if action == "back" then return menu:btBack() end
+        if action == "close" then return menu:onClose() end
+        if action == "left" then action = "previous_page" end
+        if action == "right" then action = "next_page" end
+    end
     if action == "back" then
         if menu.cur_tab and menu.onBack then menu:onBack() else menu:onClose() end
     elseif action == "close" then
@@ -137,6 +144,15 @@ local function navigate(menu, kind, action)
                 menu:onMenuSelect(widget.entry, { x = 0.5, y = 0.5 })
             elseif widget.item.enabled ~= false and (not widget.item.enabled_func or widget.item.enabled_func()) then
                 menu:onMenuSelect(widget.item, false)
+            end
+        elseif action == "confirm" and kind == "picker" and row then
+            local entry = row.widget.entry
+            if entry and not entry.keep_menu_open and not entry.sub_item_table and not entry.sub_item_table_func then
+                menu:onMenuHold(entry)
+                -- Dispatcher refreshes the menu after toggling an action.
+                for _, target in ipairs(rows(menu)) do
+                    if target.widget.entry == entry then return focus(menu, target) end
+                end
             end
         elseif action == "toggle" and kind == "toc" and row then
             local entry = row.widget.entry
@@ -169,13 +185,18 @@ function M.router(ui, base, menus, toc, plugins, dialogs, keyLabel)
         local slot = index[kind](code, info)
         if not slot then return end
         local action = profiles[kind][slot].actions.navigation
+        local picker_items = dialog == "picker" and menu.item_table
         -- Run only on a press, outside the native input pump. A second press
         -- queued before Close must never land in the book or a new dialog.
         return function()
             ui:nextTick(function()
                 local target, profile, subtype = current(ui)
                 if not action or target ~= menu or profile ~= kind or subtype ~= dialog then return end
-                if dialog then
+                if dialog == "picker" then
+                    if menu.item_table ~= picker_items then return end
+                    local ok, err = pcall(navigate, menu, dialog, action)
+                    if not ok then require("logger").warn("Action picker navigation failed:", err) end
+                elseif dialog then
                     local label
                     if dialog == "confirm" and action == "select" then label = confirmLabel(info) end
                     local ok, err = pcall(Dialogs.handle, ui, menu, dialog, action, label, info and info.id)

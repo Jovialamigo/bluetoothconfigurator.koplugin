@@ -4,6 +4,7 @@ This is [Jovialamigo’s fork](https://github.com/Jovialamigo/bluetoothconfigura
 
 ### Changes in the fork
 
+- Version 2.4.1 adds gamepad controls to the configurator, including binding edits, action selection and the input report. It uses the existing **Dialogs** profile.
 - Version 2.4.0 adds a **Dialogs** tab. Standard KOReader dialogs in other plugins work without changes to those plugins.
 - Version 2.3.1 adds the **Plugins** tab for windows that support gamepad navigation, including the gamepad build of Story Guide. This profile is independent of the KOReader menu.
 - Version 2.3.0 adds independent **Menu** and **Contents** tabs. Each has editable controller defaults. Existing reader and file manager bindings carry over.
@@ -62,6 +63,26 @@ Open **Tools → Bluetooth Configurator**. The first tab is **Reader** when read
 - Use the 🗑 icon to remove a binding
 
 Bindings are saved automatically. Each profile can assign the same button to a different action.
+
+## Using a gamepad in Bluetooth Configurator
+
+Open **Tools → Bluetooth Configurator** or assign the **Bluetooth Configurator** action in Reader or Files. The settings window, information panel and action picker follow your **Dialogs** bindings. With the defaults, press ↓, → four times and A to open **Dialogs** from a freshly opened settings window.
+
+| Button | Bindings screen | Reader or Files action picker |
+| --- | --- | --- |
+| ↑ / ↓ | Move between rows and scroll the list | Highlight an entry |
+| ← / → | Move within the tab bar or the current row | Change pages |
+| L1 / R1 | Switch tabs, wrapping at either end | Change pages |
+| A | Select the highlighted control | Open a category or choose an action |
+| X | Open the ⚙ information panel | Toggle an individual action in a sequence |
+| B | Close settings or return from the information panel | Return one level |
+| Y | Close settings or the information panel | Return to the binding from any category |
+
+To add a binding, press ↑ then ← from a newly opened window to highlight **+ Add Binding**. Press A to add a row and A again to start capture. The next press is the new key, including B. Wait ten seconds to cancel capture. Move right to edit its action. The highlight returns to the edited cell after selection. The **Search actions…** entry opens the same search field as the magnifier. Enter text with touch or a keyboard.
+
+Selecting the trash icon with the gamepad asks for confirmation. Choose **Remove** with → and A, then press X on the same controller within five seconds. Press B to cancel. Touching the trash icon still removes a binding immediately.
+
+Changes to **Dialogs** take effect as soon as the settings window is rebuilt. If you remove a control that you need, use touch to edit the binding or reset the tab.
 
 ## Menu and table of contents
 
@@ -188,14 +209,14 @@ For an offline update test in an isolated emulator, run `python3 tests/update_fi
 When a controller button is not detected:
 
 1. Open **Bluetooth Configurator**.
-2. Tap the ⚙ settings icon.
-3. Tap the small bug/debug button beside **Back**.
+2. Press X or tap the ⚙ settings icon.
+3. Press ↑, ← and A or tap the small bug icon beside **Back**.
 4. Press every controller button that needs to be identified. The full-screen report keeps listening after each event, so several presses and buttons can be recorded in one session.
-5. Tap **Copy** and paste the report into a support message, or take a screenshot of the report.
+5. To review the report with a gamepad, hold the physical B button (Android keycode 97) for at least 1.5 seconds and release it. This stops recording. Short presses remain ordinary samples. Once stopped, use the Dialogs controls to scroll, copy or exit. Reopen diagnostics to record again. The touch controls work while listening.
 
 The **Controller / Device** section appears once at the top after the first event. It includes Android's device name and ID, descriptor, vendor and product IDs, supported input sources, keyboard type, and virtual-device status. The **Button / Axis Events** section below it records press and release actions, Android keycodes, raw scan codes, input sources, repeat counts, and all active standard controller axes.
 
-Use **Clear** to discard the current device information and event samples while continuing to listen. Use **Back** to stop listening and return to the plugin settings page, or **Close** (including the title-bar close button) to stop listening and exit the report.
+Use **Clear** to discard the current device information and event samples. This leaves the recording state unchanged. Use **Back** to stop listening and return to the plugin settings page, or **Close** (including the title-bar close button) to stop listening and exit the report.
 
 If the report stays empty, check pairing, controller mode, and whether KOReader reports an incompatible input backend.
 
