@@ -4,7 +4,7 @@ This is [Jovialamigo’s fork](https://github.com/Jovialamigo/bluetoothconfigura
 
 ### Changes in the fork
 
-- Existing D-pad mappings survive first load. Android auto-repeat no longer fires repeated actions while a mapped button is held. A controller's hardware turbo mode may still send separate presses.
+- Existing D-pad mappings survive first load. Hold a button assigned solely to increasing or decreasing brightness to repeat its configured step after 450 ms and every 180 ms thereafter. Release it to stop. Page turns and other actions fire once per press. A controller's hardware turbo mode may still send separate presses.
 - Assigning an occupied button offers **Swap** or **Move**. Cancel preserves the previous mapping. Separate keyboards can keep different actions for the same key.
 - Left-stick and D-pad directions share bindings. Right-stick directions are distinct from L2/R2. Axis state is tracked per Android device.
 - The plugin keeps the stock Android event pump, touchscreen and system keys. It routes mapped actions through KOReader's event adapter and widget tree. It does not replace UIManager.sendEvent. Some dialogs may take focus while open.

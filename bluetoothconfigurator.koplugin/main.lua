@@ -388,6 +388,7 @@ local function applyBindings(plugin)
     if not isPluginContextActive(plugin) then return end
     local bridge = Device.input.input.bt_configurator
     if not bridge then return end
+    bridge.held = nil
     local context = plugin._active_context
     bridge.lookup = Bindings.index(plugin._bindings_by_context[context] or {})
     Device.input.event_map_adapter[ACTION] = function(ev)
@@ -395,10 +396,45 @@ local function applyBindings(plugin)
     end
 end
 
-function BluetoothTurner:onBluetoothControllerAction(context, slot)
+local function brightnessDirection(actions)
+    if not actions or (actions.settings and actions.settings.show_as_quickmenu) then return end
+    local name = actions.increase_frontlight and "increase_frontlight" or "decrease_frontlight"
+    if type(actions[name]) ~= "number" or actions[name] <= 0 then return end
+    -- Never repeat a macro that also turns pages or performs another action.
+    for key in pairs(actions) do
+        if key ~= name and key ~= "settings" then return end
+    end
+    return name == "increase_frontlight" and 1 or -1
+end
+
+local function repeatBrightness(bridge, held, context)
+    if bridge.held ~= held then return end
+    if not bridge.canRepeat(held.id) then
+        require("input_android_patched").reset()
+        return
+    end
+    -- Only a delivered event may schedule the next tick. A modal stops the chain.
+    UIManager:sendEvent(Event:new(ACTION, context, held.slot, held))
+end
+
+function BluetoothTurner:onBluetoothControllerAction(context, slot, repeating)
     if context ~= getCurrentContext(self) or context ~= BluetoothTurner._runtime_context then return end
     local binding = self._bindings_by_context[context][slot]
-    if binding then executeBinding(binding) end
+    if not binding then return end
+    local bridge = Device.input.input.bt_configurator
+    local held = bridge and bridge.held
+    local direction = brightnessDirection(binding.actions)
+    if repeating and (repeating ~= held or not direction) then return end
+    local power = direction and Device:getPowerDevice()
+    local before = power and power:frontlightIntensity()
+    executeBinding(binding)
+    if power and held and held == bridge.held and held.slot == slot and (repeating or not held.started) then
+        local level = power:frontlightIntensity()
+        if level ~= before and ((direction > 0 and level < power.fl_max) or (direction < 0 and level > 0)) then
+            held.started = true
+            UIManager:scheduleIn(repeating and 0.18 or 0.45, repeatBrightness, bridge, held, context)
+        end
+    end
     return true
 end
 
@@ -465,6 +501,10 @@ end
 function BluetoothTurner:onCloseDocument()
     setActiveContext(self, "filemanager")
     applyBindings(self)
+end
+
+function BluetoothTurner:onRequestSuspend()
+    if Device.input.input.bt_configurator then require("input_android_patched").reset() end
 end
 
 function BluetoothTurner:onResume()
@@ -601,6 +641,7 @@ function BluetoothTurner:showInputDiagnostics()
     end
 
     local action_names = { [0] = "DOWN", [1] = "UP", [2] = "MOVE", [3] = "CANCEL" }
+    input.held = nil
     input.debug_callback = function(event)
         if event.device_info then
             devices[event.device_info.id or event.device_id or -1] = event.device_info
@@ -1168,6 +1209,7 @@ function BluetoothTurner:showSettings()
             end,
         }
         UIManager:show(msg)
+        bridge.held = nil
         bridge.capture_callback = function(code, info)
             -- Rebuild widgets only after Android has finished dispatching this event.
             captured = true

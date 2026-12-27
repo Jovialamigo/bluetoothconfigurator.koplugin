@@ -210,6 +210,85 @@ test("first load keeps all D-pad rows, legacy actions, system keys and UI dispat
     assert(not backend.bt_configurator.lookup(22, pad))
 end)
 
+test("brightness holds repeat through the UI until release, cancel, limit or focus loss", function()
+    local plugin = require("main")
+    local ui = require("ui/uimanager")
+    local device = require("device")
+    local android = require("android")
+    local dispatcher = require("dispatcher")
+    local rows = {
+        { keycode = 19, actions = { increase_frontlight = 3 } },
+        { keycode = 20, actions = { decrease_frontlight = 3 } },
+        { keycode = 103, actions = { page_jmp = 1 } },
+        { keycode = 96, actions = { increase_frontlight = 3, page_jmp = 1 } },
+    }
+    local instance = setmetatable({ ui = { document = {} },
+        _bindings_by_context = { reader = rows, filemanager = {} },
+        backgroundUpdateCheck = function() end }, { __index = plugin })
+    local power = { fl_max = 100, level = 50, frontlightIntensity = function(self) return self.level end }
+    device.getPowerDevice = function() return power end
+    local focused, connected, modal = true, true, false
+    android.jni.context = function(_, _, fn)
+        return fn{
+            callBooleanMethod = function() return focused end,
+            callStaticObjectMethod = function() if connected then return 42 end end,
+            env = { [0] = { DeleteLocalRef = function() end } },
+        }
+    end
+    local timers, turns = {}, 0
+    function ui:scheduleIn(delay, fn, ...)
+        local args = {...}
+        timers[#timers + 1] = { delay, function() fn(unpack(args)) end }
+    end
+    local function tick(delay)
+        local job = table.remove(timers, 1)
+        assert(job and job[1] == delay)
+        job[2]()
+    end
+    function ui:sendEvent(event)
+        if not modal then instance:onBluetoothControllerAction(unpack(event, 2)) end
+    end
+    function dispatcher:init() end
+    function dispatcher:execute(a)
+        power.level = math.min(100, math.max(0, power.level + (a.increase_frontlight or 0) - (a.decrease_frontlight or 0)))
+        turns = turns + (a.page_jmp or 0)
+    end
+    local function send(e)
+        events = {}
+        wait(e)
+        for _, ev in ipairs(events) do
+            ui:sendEvent(device.input.event_map_adapter.BluetoothControllerAction{ value = ev[2] })
+        end
+    end
+    local function axis(y, action)
+        send{ id = 5, source = 0x01000010, [16] = y, action = action }
+    end
+    adapter.reset()
+    instance:onReaderReady()
+    axis(-1); tick(.45); tick(.18); axis(0); tick(.18)
+    assert(power.level == 59 and #timers == 0)
+    axis(1); axis(0); axis(1); tick(.45)
+    assert(power.level == 53)
+    tick(.45); axis(0, 3); tick(.18)
+    assert(power.level == 50 and #timers == 0)
+    send{ id = 1, code = 19 }; send{ id = 1, code = 19, repeats = 1 }
+    send{ id = 2, code = 19, action = 1 }; tick(.45)
+    send{ id = 1, code = 19, action = 1 }; tick(.18)
+    assert(power.level == 56 and #timers == 0)
+    send{ id = 1, code = 103 }; send{ id = 1, code = 103, repeats = 1 }
+    send{ id = 1, code = 96 }
+    assert(turns == 2 and #timers == 0)
+    power.level = 96
+    axis(-1); tick(.45); axis(0)
+    assert(power.level == 100 and #timers == 0)
+    axis(1); focused = false; tick(.45); focused = true
+    axis(1); connected = false; tick(.45); connected = true
+    axis(1); modal = true; tick(.45); modal = false; axis(0)
+    axis(1); instance:onRequestSuspend(); tick(.45)
+    axis(1); instance:onCloseDocument(); tick(.45)
+    assert(power.level == 85 and #timers == 0)
+end)
+
 test("version comparison and release selection", function()
     assert(R.newer("v2.10.0", "2.9.9") and R.newer("v2.2.7", "2.2.7") == false)
     assert(R.newer("v2.2.8-rc1", "2.2.7") == nil and not R.newer("v2.1.1", "2.2.0"))

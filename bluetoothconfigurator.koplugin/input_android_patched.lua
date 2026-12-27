@@ -119,6 +119,33 @@ local states = {}
 
 function M.reset()
     states, deviceInfoCache = {}, {}
+    input.held = nil
+end
+
+-- A joystick can remain silent until release. Check the live device, not
+-- the identity cache, in case Bluetooth disconnected without a release.
+function input.canRepeat(id)
+    if input.debug_callback or input.capture_callback or id < 0 then return false end
+    local ok, active = pcall(function()
+        return android.jni:context(android.app.activity.vm, function(jni)
+            if not jni:callBooleanMethod(android.app.activity.clazz, "hasWindowFocus", "()Z") then
+                return false
+            end
+            local device = jni:callStaticObjectMethod("android/view/InputDevice", "getDevice",
+                "(I)Landroid/view/InputDevice;", ffi.new("int", id))
+            if device == nil then return false end
+            jni.env[0].DeleteLocalRef(jni.env, device)
+            return true
+        end)
+    end)
+    return ok and active
+end
+
+-- A fresh token on every press invalidates earlier timers, even if the
+-- same button is released and pressed again between two UI frames.
+local function press(slot, id, code, axis, timestamp)
+    input.held = { slot = slot, id = id, code = code, axis = axis }
+    wake(slot, timestamp)
 end
 
 local function capture(code, info)
@@ -140,6 +167,7 @@ local function motion(event)
     local id = nativeNumber("AInputEvent_getDeviceId", event, -1)
     if android.lib.AMotionEvent_getAction(event) == C.AMOTION_EVENT_ACTION_CANCEL then
         states[id] = nil
+        if input.held and input.held.id == id and input.held.axis then input.held = nil end
         return true
     end
     local down = states[id] or {}
@@ -154,6 +182,7 @@ local function motion(event)
         if value >= threshold then code = spec[4]
         elseif value <= -threshold then code = spec[3] end
         if code ~= down[i] then
+            if input.held and input.held.id == id and input.held.axis == i then input.held = nil end
             down[i] = code
             if code then
                 local info = getDeviceInfo(id)
@@ -161,7 +190,7 @@ local function motion(event)
                     if input.capture_callback then capture(code, info) end
                 else
                     local slot = input.lookup and input.lookup(code, info)
-                    if slot then wake(slot, android.lib.AMotionEvent_getEventTime(event)) end
+                    if slot then press(slot, id, code, i, android.lib.AMotionEvent_getEventTime(event)) end
                 end
             end
         end
@@ -174,6 +203,11 @@ local function key(event)
     local action = tonumber(android.lib.AKeyEvent_getAction(event))
     local id = nativeNumber("AInputEvent_getDeviceId", event, -1)
     local repeats = nativeNumber("AKeyEvent_getRepeatCount", event, 0)
+    local held = input.held
+    if action ~= C.AKEY_EVENT_ACTION_DOWN and held and not held.axis
+        and held.id == id and held.code == code then
+        input.held = nil
+    end
     if input.debug_callback then
         emitDebug{
             kind = "key", action = action, keycode = code,
@@ -190,7 +224,7 @@ local function key(event)
     local slot = input.lookup and input.lookup(code, getDeviceInfo(id))
     if not slot then return false end
     if action == C.AKEY_EVENT_ACTION_DOWN and repeats == 0 then
-        wake(slot, android.lib.AKeyEvent_getEventTime(event))
+        press(slot, id, code, nil, android.lib.AKeyEvent_getEventTime(event))
     end
     return true
 end
