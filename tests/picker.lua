@@ -20,7 +20,7 @@ return function(test)
         return t
     end
     for _, name in ipairs{ "titlebar", "buttontable", "container/centercontainer", "container/framecontainer",
-        "container/movablecontainer", "container/scrollablecontainer", "verticalgroup", "infomessage", "menu" } do
+        "container/movablecontainer", "container/scrollablecontainer", "verticalgroup", "infomessage", "menu", "buttondialog", "confirmbox" } do
         package.loaded["ui/widget/" .. name] = { new = new }
     end
     require("ui/widget/container/inputcontainer").new = new
@@ -106,5 +106,54 @@ return function(test)
         confirm(3)
         menu:onClose()
         assert(row.actions.page_jmp == 1 and row.actions.increase_frontlight == 3)
+    end)
+    test("editing and resetting a navigation tab preserves other profiles and reading context", function()
+        local store = require("luasettings"):open()
+        local reader, fm = store.bindings_reader, store.bindings_filemanager
+        ui._window_stack = {}
+        instance:showSettings()
+        buttons[1][3].callback()
+        assert(buttons[1][3].text == "✓ Contents" and buttons[2][2].text == "Previous item")
+        buttons[2][2].callback()
+        buttons[4][1].callback()
+        assert(buttons[1][3].text == "✓ Contents" and buttons[2][2].text == "Next page")
+        assert(store.bindings_toc[1].actions.navigation == "next_page" and not store.bindings_menu)
+        buttons[1][2].callback()
+        assert(buttons[1][2].text == "✓ Menu" and buttons[2][2].text == "Previous item")
+        buttons[2][3].callback()
+        assert(buttons[2][2].text == "Next item")
+        local menu = store.bindings_menu
+        buttons[1][3].callback()
+        assert(buttons[2][2].text == "Next page")
+        buttons[#buttons - 1][1].callback()
+        local reset_dialog = ui:getNthTopWidget()
+        ui:close(reset_dialog)
+        reset_dialog.ok_callback()
+        assert(store.bindings_toc[1].actions.navigation == "previous")
+        assert(store.bindings_menu == menu and store.bindings_menu[1].keycode == 20)
+        assert(reader == store.bindings_reader and fm == store.bindings_filemanager)
+        assert(instance._active_context == "reader" and plugin._runtime_context == "reader")
+    end)
+    test("new button capture stays in the navigation tab and works from the file manager", function()
+        local store = require("luasettings"):open()
+        ui._window_stack = {}
+        instance.ui.document = nil
+        instance:showSettings()
+        buttons[1][2].callback()
+        buttons[#buttons][1].callback()
+        buttons[#buttons - 2][1].callback()
+        function ui:nextTick(fn) fn() end
+        local bridge = device.input.input.bt_configurator
+        local capture = bridge.capture_callback
+        bridge.capture_callback = nil
+        capture(108, { sources = 0x401 })
+        local last = store.bindings_menu[#store.bindings_menu]
+        assert(last.keycode == 108 and last.scope == "controllers")
+        assert(buttons[1][2].text == "✓ Menu" and instance._active_context == "filemanager")
+        buttons[#buttons - 2][2].callback()
+        buttons[6][1].callback()
+        assert(last.actions.navigation == "back")
+        assert(not bridge.lookup(108, { sources = 0x401 }))
+        assert(#store.bindings_filemanager == 0)
     end)
 end

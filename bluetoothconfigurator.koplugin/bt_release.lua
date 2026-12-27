@@ -1,7 +1,7 @@
 -- Release policy kept separate from network and UI for offline testing.
 local M = { directory = "bluetoothconfigurator.koplugin", limit = 2 * 1024 * 1024 }
 local required = {
-    "_meta.lua", "main.lua", "input_android_patched.lua", "bt_bindings.lua",
+    "_meta.lua", "main.lua", "input_android_patched.lua", "bt_bindings.lua", "bt_navigation.lua",
     "bluetooth_updater.lua", "bt_release.lua", "bt_http.lua", "bt_onyx.lua",
 }
 

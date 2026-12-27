@@ -4,14 +4,15 @@ This is [Jovialamigo’s fork](https://github.com/Jovialamigo/bluetoothconfigura
 
 ### Changes in the fork
 
+- Version 2.3.0 adds independent **Menu** and **Contents** tabs. Each has editable controller defaults. Existing reader and file manager bindings carry over.
 - Existing D-pad mappings survive first load. Hold a button assigned solely to increasing or decreasing brightness to repeat its configured step after 450 ms and every 180 ms thereafter. Release it to stop. Page turns and other actions fire once per press. A controller's hardware turbo mode may still send separate presses.
 - Assigning an occupied button offers **Swap** or **Move**. Cancel preserves the previous mapping. Separate keyboards can keep different actions for the same key.
 - Left-stick and D-pad directions share bindings. Right-stick directions are distinct from L2/R2. A trigger reported as both an axis and a key fires once while the two signals overlap. Each controller tracks its own held button. Opening and closing diagnostics clears the input state.
 - Confirming a numeric value replaces the previous action. Cancelling leaves the binding unchanged. Common shortcuts added to a sequence are included in its execution order. Older incomplete orders are repaired when loaded.
-- The plugin keeps the stock Android event pump, touchscreen and system keys. It routes mapped actions through KOReader's event adapter and widget tree. It does not replace UIManager.sendEvent. Some dialogs may take focus while open.
+- The plugin keeps the stock Android event pump, touchscreen and system keys. Reader and file manager actions use KOReader's event adapter and widget tree. Navigation uses the foreground menu's own focus and selection methods. The plugin leaves UIManager.sendEvent intact.
 - The filters require named Lua upvalues in the Android backend. If the interface changes, the settings screen reports that input is unavailable and the stock handlers remain active. This dependency is internal to KOReader.
 - On a BOOX Go 7 with 32 brightness steps, controller brightness changes use the Onyx light API without opening the system slider. This keeps D-pad presses and releases in KOReader. If the optional API is unavailable, the normal Android setter runs.
-- Tested with KOReader v2026.07.1 on a BOOX Go 7 with an 8BitDo Micro and a virtual controller, and in an Android 15 emulator. The device list below is from upstream.
+- Reader controls were tested with KOReader v2026.07.1 on a BOOX Go 7 with an 8BitDo Micro. The new 2.3.0 menu controls were tested with the same KOReader version in an Android 15 emulator using a virtual controller. The device list below is from upstream.
 
 
 
@@ -50,10 +51,7 @@ Bluetooth Configurator is a KOReader plugin that lets you easily and intuitively
 
 ## Usage
 
-Bluetooth Configurator keeps separate bindings for the reader and the file manager. Open **Tools → Bluetooth Configurator** from the area you want to configure:
-
-- Open it from the file manager to edit **File Manager** bindings
-- Open it while reading a book to edit **Reader** bindings
+Open **Tools → Bluetooth Configurator**. The first tab is **Reader** when reading a book or **File Manager** when browsing. The **Menu** and **Contents** tabs are available from either screen. The checkmark identifies the profile you are editing.
 
 - Tap **Add Binding** to create a new binding
 - Tap **"tap to set..."**. The plugin will begin listening for your controller, page turner, or keyboard.
@@ -61,9 +59,27 @@ Bluetooth Configurator keeps separate bindings for the reader and the file manag
 - Select the action you want it to trigger
 - Use the 🗑 icon to remove a binding
 
-Bindings are saved automatically and persist across sessions. The same physical button can be bound to different actions in the reader and file manager.
+Bindings are saved automatically. Each profile can assign the same button to a different action.
 
-## Supported Actions
+## Menu and table of contents
+
+The plugin switches profiles when a standard KOReader menu or the book's table of contents comes to the front. Closing it restores the previous controls. For example, assign **Y** to **Table of Contents** under **Reader** to open the list with Y and close it with Y again.
+
+| Controller button | Menu | Contents |
+| --- | --- | --- |
+| ↑ / ↓ | Previous / next item | Previous / next entry |
+| ← / → or L1 / R1 | Previous / next list page | Previous / next list page |
+| A | Select | Go to chapter |
+| B | Back one level, close at the root | Close |
+| Y | Close all menu levels | Close |
+| X | Unassigned | Expand or collapse a section |
+| L2 / R2 | Previous / next tab in the main menu | Unassigned |
+
+Use ↑ or ↓ to highlight a row. In the table of contents navigation starts at the current chapter when it is on screen. Without a focused item, the first press of A highlights the first row. Each press moves once. The brightness hold feature stays in the reading and file manager profiles.
+
+Tap an action under **Menu** or **Contents** to pick a navigation command. Choose **Nothing** to consume a button without acting. **Reset** restores just that tab after confirmation. A keyboard-mode controller needs its own captured keys in each tab. Confirmation dialogs, text fields, the bottom formatting panel and custom plugin windows may use their own controls.
+
+## Reader and file manager actions
 
 Bluetooth Configurator uses KOReader's built-in dispatcher action list, so any action available elsewhere in KOReader (or added by another plugin, e.g. a registered Profile) is available here too, automatically, without needing a plugin update.
 
@@ -92,7 +108,7 @@ Bindings are saved in KOReader's settings folder as `settings/bluetoothconfigura
 /sdcard/koreader/settings/bluetoothconfigurator.lua
 ```
 
-To back up or move your Bluetooth Configurator setup, copy that file to your backup location or onto another KOReader device. It contains both the **Reader** and **File Manager** binding sets.
+To back up or move your Bluetooth Configurator setup, copy that file to your backup location or onto another KOReader device. It contains the Reader and File Manager settings and any saved Menu and Contents overrides (`bindings_menu` and `bindings_toc`). A missing navigation profile uses the built-in defaults. An explicitly empty list stays empty.
 
 When updating from older versions, Bluetooth Configurator automatically migrates any bindings previously stored in KOReader's global `settings.reader.lua` file into `settings/bluetoothconfigurator.lua`. After that migration, the dedicated `bluetoothconfigurator.lua` file is the one to back up.
 

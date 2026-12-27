@@ -1,0 +1,159 @@
+-- Only the foreground KOReader Menu or TouchMenu owns navigation presses.
+local Bindings = require("bt_bindings")
+local M = {}
+
+local options = {
+    { "previous", "Previous item", 19 },
+    { "next", "Next item", 20 },
+    { "previous_page", "Previous page", 21, 102 },
+    { "next_page", "Next page", 22, 103 },
+    { "select", "Select", 96 },
+    { "back", "Back", 97 },
+    { "close", "Close", 100 },
+}
+
+function M.context(kind)
+    local toc = kind == "toc"
+    local cfg = {
+        label = toc and "Table of Contents" or "Menu",
+        file_setting = "bindings_" .. kind,
+        navigation = true,
+        default_bindings = {},
+        common_actions = {},
+    }
+    local function add(id, text, ...)
+        local actions = { navigation = id }
+        table.insert(cfg.common_actions, { text = text, actions = actions })
+        for _, code in ipairs{...} do
+            table.insert(cfg.default_bindings, { keycode = code, scope = "controllers", actions = actions })
+        end
+    end
+    for _, option in ipairs(options) do add(unpack(option)) end
+    if toc then
+        add("toggle", "Expand / collapse", 99)
+    else
+        add("previous_tab", "Previous tab", 104)
+        add("next_tab", "Next tab", 105)
+    end
+    return cfg
+end
+
+local function isMenu(widget)
+    return type(widget) == "table" and not widget.path_items and not widget.bt_action_picker
+        and widget.layout and widget.selected and widget.item_table
+        and widget.moveFocusTo and widget.onMenuSelect and widget.onClose
+        and widget.onNextPage and widget.onPrevPage
+end
+
+local function current(ui)
+    if not ui.topdown_widgets_iter then return end
+    for top in ui:topdown_widgets_iter() do
+        if not top.toast then
+            local menu = top
+            if not isMenu(menu) then
+                menu = top[1]
+                if not isMenu(menu) or menu.show_parent ~= top then return end
+            end
+            local toc = menu.ui and menu.ui.toc
+            return menu, toc and toc.toc_menu == menu and "toc" or "menu"
+        end
+    end
+end
+
+-- TouchMenu uses a sparse column under the current tab. Skip headers,
+-- footers and disabled entries, including on devices without a native D-pad.
+-- Android can leave selected.y pointing at an unhighlighted row after
+-- rebuilding a layout. Only trust focus we actually drew on this layout.
+local focused = setmetatable({}, { __mode = "kv" })
+local function rows(menu, kind)
+    local result, selected, chapter = {}
+    local current_entry = kind == "toc" and menu.item_table[menu.item_table.current]
+    local x = menu.cur_tab or 1
+    for y, line in ipairs(menu.layout) do
+        local row = line[x]
+        if row and row.menu == menu and (row.entry or row.item)
+            and (not row.isEnabled or row:isEnabled()) then
+            result[#result + 1] = { widget = row, x = x, y = y }
+            if row == focused[menu] and menu.selected.y == y and menu.selected.x == x then
+                selected = #result
+            elseif current_entry and row.entry == current_entry then
+                chapter = #result
+            end
+        end
+    end
+    return result, selected or chapter
+end
+
+local function focus(menu, row)
+    if row and menu:moveFocusTo(row.x, row.y, menu.FORCED_FOCUS) then
+        focused[menu] = row.widget
+    end
+end
+
+local function page(menu, step)
+    if not menu.page_num or menu.page_num <= 1 then return end
+    if step > 0 then menu:onNextPage() else menu:onPrevPage() end
+    local items = rows(menu)
+    focus(menu, items[step > 0 and 1 or #items])
+end
+
+local function navigate(menu, kind, action)
+    if action == "back" then
+        if menu.cur_tab and menu.onBack then menu:onBack() else menu:onClose() end
+    elseif action == "close" then
+        if menu.onCloseAllMenus then menu:onCloseAllMenus() else menu:onClose() end
+    elseif action == "next_tab" or action == "previous_tab" then
+        if menu.cur_tab and menu.bar and menu.bar.switchToTab then
+            local count = #menu.bar.icon_widgets
+            local step = action == "next_tab" and 1 or -1
+            if count > 0 then menu.bar:switchToTab((menu.cur_tab - 1 + step) % count + 1) end
+        end
+    elseif action == "next_page" or action == "previous_page" then
+        page(menu, action == "next_page" and 1 or -1)
+    else
+        local items, selected = rows(menu, kind)
+        local row = items[selected]
+        if action == "next" or action == "previous" then
+            local step = action == "next" and 1 or -1
+            local target = selected and selected + step or (step > 0 and 1 or #items)
+            if items[target] then focus(menu, items[target]) else page(menu, step) end
+        elseif action == "select" then
+            if not row then return focus(menu, items[1]) end
+            local widget = row.widget
+            if widget.entry then
+                menu:onMenuSelect(widget.entry, { x = 0.5, y = 0.5 })
+            elseif widget.item.enabled ~= false and (not widget.item.enabled_func or widget.item.enabled_func()) then
+                menu:onMenuSelect(widget.item, false)
+            end
+        elseif action == "toggle" and kind == "toc" and row then
+            local entry = row.widget.entry
+            if entry and entry.state and entry.state.callback then
+                entry.state.callback(entry.index)
+                for _, target in ipairs(rows(menu)) do
+                    if target.widget.entry == entry then return focus(menu, target) end
+                end
+            end
+        end
+    end
+end
+
+function M.router(ui, base, menus, toc)
+    local profiles = { menu = menus, toc = toc }
+    local index = { menu = Bindings.index(menus), toc = Bindings.index(toc) }
+    return function(code, info)
+        local menu, kind = current(ui)
+        if not menu then return base(code, info) end
+        local slot = index[kind](code, info)
+        if not slot then return end
+        local action = profiles[kind][slot].actions.navigation
+        -- Run only on a press, outside the native input pump. A second press
+        -- queued before Close must never land in the book or a new dialog.
+        return function()
+            ui:nextTick(function()
+                if current(ui) == menu then navigate(menu, kind, action) end
+            end)
+        end
+    end
+end
+
+return M

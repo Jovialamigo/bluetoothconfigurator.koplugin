@@ -32,6 +32,7 @@ local logger = require("logger")
 
 if not Device:isAndroid() then return { disabled = true } end
 local Bindings = require("bt_bindings")
+local Navigation = require("bt_navigation")
 local Event = require("ui/event")
 local Updater = require("bluetooth_updater")
 local PLUGIN_VERSION = Updater.getInstalledVersion()
@@ -195,6 +196,8 @@ local FILE_MANAGER_COMMON_ACTIONS = {
 }
 
 local CONTEXTS = {
+    menu = Navigation.context("menu"),
+    toc = Navigation.context("toc"),
     reader = {
         label = "Reader",
         setting = "bt_configurator_bindings_reader",
@@ -278,13 +281,14 @@ local function changedActionKey(before, after, fallback_key)
     end
 end
 
-local function actionLabel(binding, common_actions)
+local function actionLabel(binding, cfg)
     if binding.actions then
-        for _, common in ipairs(common_actions or READER_COMMON_ACTIONS) do
+        for _, common in ipairs(cfg.common_actions) do
             if sameActions(binding.actions, common.actions) then
                 return common.text
             end
         end
+        if cfg.navigation then return "Nothing" end
         local dispatcher = getDispatcher()
         dispatcher:init()
         return dispatcher:menuTextFunc(binding.actions)
@@ -329,7 +333,7 @@ local function migrateSettings()
     local migrated = false
 
     for context, cfg in pairs(CONTEXTS) do
-        if not settings:readSetting(cfg.file_setting) then
+        if cfg.setting and not settings:readSetting(cfg.file_setting) then
             local saved = G_reader_settings:readSetting(cfg.setting)
             if not saved and cfg.legacy_setting then
                 saved = G_reader_settings:readSetting(cfg.legacy_setting)
@@ -391,7 +395,8 @@ local function applyBindings(plugin)
     if not bridge then return end
     bridge.held = {}
     local context = plugin._active_context
-    bridge.lookup = Bindings.index(plugin._bindings_by_context[context] or {})
+    local base = Bindings.index(plugin._bindings_by_context[context] or {})
+    bridge.lookup = Navigation.router(UIManager, base, loadBindings("menu"), loadBindings("toc"))
     Device.input.event_map_adapter[ACTION] = function(ev)
         if ev.value > 0 then return Event:new(ACTION, context, ev.value) end
     end
@@ -858,7 +863,7 @@ function BluetoothTurner:checkForUpdates()
     Updater.check()
 end
 
-function BluetoothTurner:showSettings()
+function BluetoothTurner:showSettings(edit_context)
     local TitleBar = require("ui/widget/titlebar")
     local ButtonTable = require("ui/widget/buttontable")
     local CenterContainer = require("ui/widget/container/centercontainer")
@@ -887,21 +892,43 @@ function BluetoothTurner:showSettings()
     self._bindings_by_context.filemanager = loadBindings("filemanager")
     applyBindings(self)
 
-    local edit_context = self._active_context or "filemanager"
-    local context_cfg = CONTEXTS[edit_context] or CONTEXTS.reader
-    local bindings = self._bindings_by_context[edit_context] or {}
-    local common_actions = context_cfg.common_actions or READER_COMMON_ACTIONS
+    edit_context = edit_context or self._active_context
+    local context_cfg = CONTEXTS[edit_context]
+    local bindings = context_cfg.navigation and loadBindings(edit_context) or self._bindings_by_context[edit_context]
+    local common_actions = context_cfg.common_actions
 
     local dialog
 
     local function refresh()
         UIManager:close(dialog)
-        self:showSettings()
+        self:showSettings(edit_context)
     end
 
     local function saveCurrentBindings()
-        self._bindings_by_context[edit_context] = bindings
         saveBindings(edit_context, bindings)
+    end
+
+    local function chooseNavigation(binding)
+        local picker
+        local choices = {}
+        local function add(text, actions)
+            choices[#choices + 1] = {{
+                text = (sameActions(binding.actions, actions) and "✓ " or "") .. text,
+                callback = function()
+                    UIManager:close(picker)
+                    binding.actions = copyTable(actions)
+                    saveCurrentBindings()
+                    refresh()
+                end,
+            }}
+        end
+        for _, option in ipairs(common_actions) do add(option.text, option.actions) end
+        add("Nothing", {})
+        picker = require("ui/widget/buttondialog"):new{
+            title = context_cfg.label .. " · " .. bindingLabel(binding),
+            buttons = choices,
+        }
+        UIManager:show(picker)
     end
 
     local function showActionPicker(row_index)
@@ -1063,6 +1090,7 @@ function BluetoothTurner:showSettings()
         end
 
         picker = Menu:new{
+            bt_action_picker = true,
             title = "Select Action",
             item_table = item_table,
             width = screen_w,
@@ -1189,7 +1217,7 @@ function BluetoothTurner:showSettings()
             UIManager:close(picker)
             if picker_state.updated then saveSelection() end
             UIManager:scheduleIn(0, function()
-                self:showSettings()
+                self:showSettings(edit_context)
             end)
             return true
         end
@@ -1209,7 +1237,7 @@ function BluetoothTurner:showSettings()
             dismiss_callback = function()
                 bridge.capture_callback = nil
                 if not captured and isPluginContextActive(self) then
-                    UIManager:nextTick(function() self:showSettings() end)
+                    UIManager:nextTick(function() self:showSettings(edit_context) end)
                 end
             end,
         }
@@ -1226,30 +1254,38 @@ function BluetoothTurner:showSettings()
                 local function assign()
                     Bindings.assign(bindings, row_index, button, other)
                     saveCurrentBindings()
-                    self:showSettings()
+                    self:showSettings(edit_context)
                 end
                 if not other then return assign() end
                 local swapping = bindings[row_index].keycode ~= nil
                 UIManager:show(require("ui/widget/confirmbox"):new{
                     text = bindingLabel(button) .. " is already assigned to "
-                        .. actionLabel(bindings[other], common_actions) .. ". "
+                        .. actionLabel(bindings[other], context_cfg) .. ". "
                         .. (swapping and "Swap buttons?" or "Move this button to the new row?"),
                     ok_text = swapping and "Swap" or "Move",
                     ok_callback = assign,
-                    cancel_callback = function() self:showSettings() end,
+                    cancel_callback = function() self:showSettings(edit_context) end,
                 })
             end)
         end
     end
 
-    local buttons = {}
-    buttons[#buttons + 1] = {
-        {
-            text = Device.input.input.bt_configurator and (context_cfg.label .. " Bindings")
-                or "Controller input unavailable on this build",
-            callback = function() end,
-        },
-    }
+    local tabs = {}
+    for _, context in ipairs{ self._active_context, "menu", "toc" } do
+        local label = context == "toc" and "Contents" or CONTEXTS[context].label
+        tabs[#tabs + 1] = {
+            text = (edit_context == context and "✓ " or "") .. label,
+            callback = function()
+                if context == edit_context then return end
+                UIManager:close(dialog)
+                self:showSettings(context)
+            end,
+        }
+    end
+    local buttons = { tabs }
+    if not Device.input.input.bt_configurator then
+        buttons[#buttons + 1] = {{ text = "Controller input unavailable on this build", enabled = false }}
+    end
 
     for i, binding in ipairs(bindings) do
         local idx = i
@@ -1263,9 +1299,10 @@ function BluetoothTurner:showSettings()
                 end,
             },
             {
-                text = actionLabel(binding, common_actions),
+                text = actionLabel(binding, context_cfg),
                 width = col_act,
                 callback = function()
+                    if context_cfg.navigation then return chooseNavigation(binding) end
                     UIManager:close(dialog)
                     showActionPicker(idx)
                 end,
@@ -1276,11 +1313,27 @@ function BluetoothTurner:showSettings()
                 callback = function()
                     table.remove(bindings, idx)
                     saveCurrentBindings()
-                    applyBindings(self)
                     refresh()
                 end,
             },
         }
+    end
+
+    if context_cfg.navigation then
+        buttons[#buttons + 1] = {{
+            text = "Reset " .. context_cfg.label .. " bindings",
+            callback = function()
+                UIManager:show(require("ui/widget/confirmbox"):new{
+                    text = "Replace " .. context_cfg.label .. " bindings with the defaults?",
+                    ok_text = "Reset",
+                    ok_callback = function()
+                        bindings = copyBindings(context_cfg.default_bindings)
+                        saveCurrentBindings()
+                        refresh()
+                    end,
+                })
+            end,
+        }}
     end
 
     buttons[#buttons + 1] = {
@@ -1325,7 +1378,7 @@ function BluetoothTurner:showSettings()
         -- action columns to match, so the delete column stays fully visible.
         local bar_w = ScrollableContainer:getScrollbarWidth()
         for _, row in ipairs(buttons) do
-            if #row == 3 then
+            if row ~= tabs and #row == 3 then
                 row[1].width = col_key - math.floor(bar_w / 2)
                 row[2].width = col_act - (bar_w - math.floor(bar_w / 2))
             end

@@ -374,6 +374,7 @@ test("brightness holds repeat through the UI until release, cancel, limit or foc
 end)
 
 require("tests.picker")(test)
+require("tests.navigation")(test, backend.bt_configurator, wait)
 
 test("version comparison and release selection", function()
     assert(R.newer("v2.10.0", "2.9.9") and R.newer("v2.2.7", "2.2.7") == false)
@@ -393,16 +394,18 @@ test("version comparison and release selection", function()
     assert(not R.describe(release, "2.2.7", "x/y"))
 end)
 
-local function archive(extra)
+local function archive(extra, omit)
     local content, entries = {}, {}
-    for _, name in ipairs{ "_meta", "main", "bt_onyx", "bt_release", "bt_http", "bt_bindings",
+    for _, name in ipairs{ "_meta", "main", "bt_onyx", "bt_release", "bt_http", "bt_bindings", "bt_navigation",
         "bluetooth_updater", "input_android_patched" } do
         local path = R.directory .. "/" .. name .. ".lua"
         local file = assert(io.open(path))
         local bytes = file:read("*a")
         file:close()
         content[#content + 1] = bytes
-        entries[#entries + 1] = { path = path, mode = "file", size = #bytes, index = #content }
+        if name ~= omit then
+            entries[#entries + 1] = { path = path, mode = "file", size = #bytes, index = #content }
+        end
     end
     entries[#entries + 1] = extra
     return {
@@ -413,6 +416,10 @@ local function archive(extra)
         extractToMemory = function(_, index) return content[index] end,
     }
 end
+test("updates must include the menu navigation module", function()
+    local files, err = R.readArchive(archive(nil, "bt_navigation"), meta.version)
+    assert(not files and err == "Missing bt_navigation.lua")
+end)
 test("release validation rejects links, traversal, duplicates and mismatched versions", function()
     assert(R.readArchive(archive(), meta.version))
     assert(not R.readArchive(archive(), "9.0.0"))

@@ -167,6 +167,13 @@ end
 -- A fresh token on every press invalidates earlier timers, even if the
 -- same button is released and pressed again between two UI frames.
 local function press(slot, id, code, axis, timestamp)
+    if type(slot) == "function" then
+        -- Menu callbacks queue a single action on the UI thread, never a hold.
+        input.held[id] = nil
+        slot()
+        wake()
+        return
+    end
     input.held[id] = { slot = slot, id = id, code = code, axis = axis }
     wake(slot, timestamp)
 end
